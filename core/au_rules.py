@@ -7,7 +7,7 @@ from pathlib import Path
 SYDNEY = re.compile(r"\b(sydney|parramatta|macquarie park|chatswood|hornsby|north ryde|ryde|pymble|turramurra|north sydney|st leonards|lane cove|barangaroo|artarmon|northern beaches|surry hills|ultimo|redfern|epping|waitara|asquith|north strathfield|strathfield|homebush|rhodes|olympic park|lindfield|gordon|killara|pennant hills|thornleigh|wahroonga|baulkham hills|bella vista|norwest|castle hill|brookvale|frenchs forest|dee why|manly|lane cove west|st ives|crows nest|neutral bay|northbridge|kingsgrove|mascot|alexandria|botany|randwick|kensington|kings cross|darlinghurst|pyrmont|chippendale|northmead|westmead|blacktown|liverpool|bankstown|burwood|bankstown airport)\b", re.I)
 REMOTE = re.compile(r"\b(remote|work from home|wfh)\b", re.I)
 REMOTE_REGION = re.compile(r"\b(australia|australian|aus|anz|apac|worldwide|global|anywhere)\b", re.I)
-SENIOR = re.compile(r"\b(senior|sr\.?|principal|staff (?:engineer|scientist|researcher|architect|analyst)|director|head of|lead|manager|architect|chief|vp|svp|evp|vice president|cto|cio|ciso|ceo|cfo|coo|cso|cdo|executive director)\b", re.I)
+SENIOR = re.compile(r"\b(senior|sr\.?|principal|staff(?:[ /-]+[\w]+){0,6}[ /-]+(?:engineer|scientist|researcher|architect|analyst|developer|specialist)|director|head of|lead|manager|architect|(?:engineer|analyst|developer|specialist) (?:iii|iv|v|[3-5])|chief|vp|svp|evp|vice president|cto|cio|ciso|ceo|cfo|coo|cso|cdo|executive director)\b", re.I)
 OFF_TRACK = re.compile(r"\b(economist|economics|accountant|accounting|bookkeeper|salesperson|sales representative|attorney|legal counsel|medical officer|nurse)\b", re.I)
 RECRUITER = re.compile(r"\b(recruitment agency|staffing agency|recruitment consultant|talent acquisition|recruiter)\b", re.I)
 UNPAID = re.compile(r"\b(unpaid|volunteer(?:ing)? position|volunteer role)\b", re.I)
@@ -73,15 +73,15 @@ def title_match_score(title, desired_titles):
 
 
 def rejection_reason(job, max_years=None):
+    location = job.location or ""
+    if not (SYDNEY.search(location) or (REMOTE.search(location) and REMOTE_REGION.search(location))):
+        return "Location not confirmed as Sydney or Australia-compatible remote"
     if SENIOR.search(job.title):
         return "Senior or managerial title"
     if OFF_TRACK.search(job.title) or re.search(r"\b(?:physical security|security guard|loss prevention|facility security|aviation security)\b", job.title, re.I) and not re.search(r"\b(?:cyber|information security|software)\b", job.title, re.I):
         return "Outside target technical fields"
     if RECRUITER.search(job.title) or RECRUITER.search(job.company):
         return "Recruitment role or agency"
-    location = job.location or ""
-    if not (SYDNEY.search(location) or (REMOTE.search(location) and REMOTE_REGION.search(location))):
-        return "Location not confirmed as Sydney or Australia-compatible remote"
     if UNPAID.search(job.title) or re.search(r"\b(?:this (?:is|will be) (?:an? )?unpaid (?:role|position|internship)|unpaid (?:role|position|internship)|volunteer(?:ing)? position)\b", job.description, re.I):
         return "Unpaid or volunteer opportunity"
     if re.search(r"\bgraduate\b", job.title, re.I) and GRADUATE_REQUIREMENT.search(job.description):
