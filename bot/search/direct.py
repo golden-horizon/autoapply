@@ -1,6 +1,6 @@
 """Read-only discovery through public ATS job board APIs.
 
-Only configured employer boards are requested. No login, CAPTCHA, scraping of
+Only configured and curated public employer boards are requested. No login, CAPTCHA, scraping of
 private pages, application POST, cookies or CV transmission takes place here.
 """
 from __future__ import annotations
@@ -11,11 +11,12 @@ import logging
 import re
 import time
 from html.parser import HTMLParser
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
-from urllib.error import URLError
 
 from bot.search.base import BaseSearcher, RawJob
+from core.careerpilot_boards import active_boards
 
 log = logging.getLogger(__name__)
 TOKEN = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$")
@@ -89,24 +90,46 @@ def fetch_json(url, params=None):
 class DirectSearcher(BaseSearcher):
     """Yield jobs from Greenhouse, Lever and Ashby employer boards."""
 
-    def search(self, criteria, page=None):
-        for count, board in enumerate(criteria.direct_boards):
-            if count:
-                time.sleep(1.0)
+    def search(self, criteria, page=None, *, configured_only=False):
+        boards = active_boards(criteria, configured_only)
+        self.board_stats = []
+        if not boards:
+            return
+        # Bound concurrent read-only requests; a failing board does not
+        # block other employers or silently become an empty successful scan.
+        def read(board):
+            jobs = []
+            error = None
             if not TOKEN.fullmatch(board.token):
-                log.warning("Invalid board token for %s", board.company)
-                continue
-            try:
-                yield from self._board(board)
-            except (URLError, TimeoutError, RuntimeError, ValueError, TypeError, KeyError) as exc:
-                log.warning("Could not read %s board: %s", board.company, exc)
+                error = "Invalid board token"
+            else:
+                try:
+                    jobs.extend(self._board(board))
+                except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as exc:
+                    error = str(exc)
+            return board, jobs, error
+
+        with ThreadPoolExecutor(max_workers=min(3, len(boards))) as executor:
+            futures = [executor.submit(read, board) for board in boards]
+            for future in as_completed(futures):
+                board, jobs, error = future.result()
+                self.board_stats.append({
+                    "company": board.company, "platform": board.platform,
+                    "jobs": len(jobs), "status": ("partial" if jobs else "error") if error else "ok",
+                    "error": error,
+                })
+                if error:
+                    log.warning("Could not fully read %s board: %s", board.company, error)
+                yield from jobs
 
     def _board(self, board):
         token = quote(board.token, safe="")
         company = board.company
         if board.platform == "greenhouse":
             data = fetch_json(f"https://boards-api.greenhouse.io/v1/boards/{token}/jobs", {"content": "true"})
-            for job in data.get("jobs", []):
+            if not isinstance(data, dict) or not isinstance(data.get("jobs"), list):
+                raise ValueError("Unexpected public job board response")
+            for job in data["jobs"]:
                 url = job.get("absolute_url")
                 if not safe_url(url, "greenhouse.io") or not job.get("id") or not job.get("title"):
                     continue
@@ -140,9 +163,13 @@ class DirectSearcher(BaseSearcher):
                 if len(jobs) < 100:
                     break
                 time.sleep(1.0)
+            else:
+                raise RuntimeError("Lever pagination cap reached; additional listings may exist")
         elif board.platform == "ashby":
             data = fetch_json(f"https://api.ashbyhq.com/posting-api/job-board/{token}", {"includeCompensation": "true"})
-            for job in data.get("jobs", []):
+            if not isinstance(data, dict) or not isinstance(data.get("jobs"), list):
+                raise ValueError("Unexpected public job board response")
+            for job in data["jobs"]:
                 if job.get("isListed") is not True:
                     continue
                 url = job.get("applyUrl") or job.get("jobUrl")
@@ -162,3 +189,4 @@ class DirectSearcher(BaseSearcher):
                     external_id=f"{board.token}:{urlsplit(public_url).path.rstrip('/')}",
                     posted_at=job.get("publishedAt"),
                 )
+
