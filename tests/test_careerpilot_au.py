@@ -135,3 +135,66 @@ def test_cv_selection_for_support_and_devsecops(tmp_path):
     assert choose_resume("Technical Support Engineer", paths) == support
     assert choose_resume("Product Support Specialist", paths) == support
     assert choose_resume("DevSecOps Engineer", paths) == cyber
+
+
+
+def test_curated_boards_preserve_config_and_legacy():
+    from core.careerpilot_boards import active_boards, AU_EXPANSION
+    configured = DirectBoard(platform="ashby", token="SUPABASE", company="Configured name")
+    cfg = SearchCriteria(job_titles=[], locations=[], direct_boards=[configured], strict_au_filter=True)
+    result = active_boards(cfg)
+    assert len(result) == len(AU_EXPANSION)
+    assert result[0] == configured
+    assert len(cfg.direct_boards) == 1
+    assert active_boards(cfg, configured_only=True) == [configured]
+    cfg.strict_au_filter = False
+    assert active_boards(cfg) == [configured]
+
+
+def test_extended_title_matching():
+    targets = ["IT Support", "Security Analyst", "Cloud Engineer", "Software Engineering Intern", "GRC Analyst"]
+    for title in ("IT Operations Analyst", "Support Officer, IT", "IT Officer", "SecOps Engineer", "Graduate Software Engineer",
+                  "GRC Specialist", "Forward Deployed Engineer Intern", "Cloud Support Engineer"):
+        assert title_match_score(title, targets) > 0, title
+    for title in ("Marketing Operations Analyst", "Mechanical Engineer", "Sales Associate"):
+        assert title_match_score(title, targets) == 0, title
+    assert rejection_reason(job(title="Physical Security Analyst"), 2)
+    assert rejection_reason(job(title="Staff Engineer, Cyber Security"), 2)
+
+
+def test_precise_keywords_and_new_score():
+    from core.au_rules import matched_keywords
+    assert matched_keywords(job(title="Technical Support Engineer", description="Maintain social connections."), ["AI", "SOC"]) == []
+    assert len(matched_keywords(job(), ["security", "cybersecurity", "AWS"])) == 2
+    cfg = SimpleNamespace(search_criteria=SearchCriteria(job_titles=["IT Support"], locations=["Sydney"],
+                strict_au_filter=True, keywords_include=["AWS", "Python", "Linux", "networking"]),
+                bot=BotConfig(min_match_score=70), company_blacklist=[])
+    weak = score_job(job(title="Technical Support Engineer", description="Maintain records."), cfg)
+    strong = score_job(job(title="Technical Support Engineer", description="AWS Python Linux networking, 1 year of experience"), cfg)
+    assert 0 < weak.score < 70
+    assert strong.score > weak.score and strong.pass_filter
+
+
+def test_board_failures_report_partial_coverage():
+    a = DirectBoard(platform="greenhouse", token="alpha", company="Alpha")
+    b = DirectBoard(platform="greenhouse", token="beta", company="Beta")
+    def read(board):
+        if board.token == "alpha":
+            yield job()
+            raise TimeoutError("Mock timeout after partial results")
+        raise TimeoutError("Mock timeout")
+    searcher = DirectSearcher()
+    with patch.object(searcher, "_board", side_effect=read):
+        results = list(searcher.search(SearchCriteria(job_titles=[], locations=[], direct_boards=[a,b])))
+    assert len(results) == 1
+    stats = {row["company"]: row for row in searcher.board_stats}
+    assert stats["Alpha"]["status"] == "partial" and stats["Alpha"]["jobs"] == 1
+    assert stats["Beta"]["status"] == "error" and stats["Beta"]["jobs"] == 0
+
+
+def test_bad_board_payload_not_reported_as_success():
+    b = DirectBoard(platform="greenhouse", token="example", company="Example")
+    s = DirectSearcher()
+    with patch("bot.search.direct.fetch_json", return_value={"error": "unexpected response"}):
+        assert list(s.search(SearchCriteria(job_titles=[], locations=[], direct_boards=[b]))) == []
+    assert s.board_stats[0]["status"] == "error"
