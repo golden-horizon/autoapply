@@ -47,14 +47,21 @@ class AshbyApplier(BaseApplier):
         )
         self._random_pause(1, 2)
 
+        if getattr(profile, "use_existing_resume_only", False):
+            from bot.search.direct import safe_url
+            if not safe_url(self.page.url, "ashbyhq.com"):
+                return ApplyResult(success=False, manual_required=True, error_message="Unexpected application host")
+
         self._fill_form_fields(profile)
 
         if resume_pdf_path:
-            self._safe_upload(resume_pdf_path, [
+            uploaded = self._safe_upload(resume_pdf_path, [
                 'input[type="file"][name*="resume"]',
                 'input[type="file"][accept*="pdf"]',
                 'input[type="file"]',
             ])
+            if getattr(profile, "use_existing_resume_only", False) and not uploaded:
+                return ApplyResult(success=False, manual_required=True, error_message="CV upload could not be verified")
 
         self._fill_cover_letter(cover_letter_text)
         self._answer_custom_questions(profile)
@@ -74,6 +81,14 @@ class AshbyApplier(BaseApplier):
                 error_message="Submit button not found on Ashby form",
             )
 
+        if getattr(profile, "use_existing_resume_only", False):
+            # Fail closed on invalid/unknown native form state.
+            try:
+                valid = submit_btn.evaluate("(el) => Boolean((el.form || el.closest('form'))?.checkValidity())")
+            except Exception:
+                valid = False
+            if valid is not True or self._detect_captcha():
+                return ApplyResult(success=False, manual_required=True, error_message="Form requires manual review")
         submit_btn.click()
         self._random_pause(2, 4)
 
@@ -101,6 +116,14 @@ class AshbyApplier(BaseApplier):
             )
 
         # No clear success or error — assume success if no error visible
+        if getattr(profile, "use_existing_resume_only", False):
+            confirmation = self._wait_and_query(
+                'text="Your application has been submitted", text="Application submitted", '
+                'text="Thank you for applying", text="Thank you for your application"',
+                timeout=5000,
+            )
+            if not confirmation:
+                return ApplyResult(success=False, manual_required=True, error_message="Submission attempted; no confirmation found. Verify manually before retrying.")
         return ApplyResult(success=True)
 
     def _fill_form_fields(self, profile) -> None:
