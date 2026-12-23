@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bot.search.direct import DirectSearcher, TOKEN, safe_url
 from config.settings import AppConfig
 from core.au_rules import choose_resume
+from core.careerpilot_boards import active_boards
 from core import careerpilot_tracker as tracker
 from core.filter import score_job
 from bot.browser import BrowserManager
@@ -27,6 +28,7 @@ from bot.browser import BrowserManager
 PLATFORMS = {
     "greenhouse": "greenhouse.io",
     "lever": "lever.co",
+    "ashby": "ashbyhq.com",
 }
 
 FIELDS = {
@@ -59,10 +61,16 @@ def route(url, platform):
         if len(parts) != 3 or parts[1] != "jobs" or not parts[2].isdigit():
             return None
         board, job_id = parts[0], parts[2]
-    else:
+    elif platform == "lever":
         if u.hostname != "jobs.lever.co" or len(parts) not in (2, 3):
             return None
         if len(parts) == 3 and parts[2] != "apply":
+            return None
+        board, job_id = parts[:2]
+    else:
+        if u.hostname != "jobs.ashbyhq.com" or len(parts) not in (2, 3):
+            return None
+        if len(parts) == 3 and parts[2] != "application":
             return None
         board, job_id = parts[:2]
     if not TOKEN.fullmatch(board) or not TOKEN.fullmatch(job_id):
@@ -70,19 +78,19 @@ def route(url, platform):
     return platform, board.casefold(), job_id
 
 
-def resolve_job(cfg, url):
-    for board in cfg.search_criteria.direct_boards:
+def resolve_job(cfg, url, *, require_match=True):
+    for board in active_boards(cfg.search_criteria):
         requested = route(url, board.platform)
         if not requested or requested[1] != board.token.casefold():
             continue
         for job in DirectSearcher()._board(board):
             if route(job.apply_url, board.platform) == requested:
                 scored = score_job(job, cfg)
-                if not scored.pass_filter:
+                if require_match and not scored.pass_filter:
                     raise ValueError("The job is no longer eligible under the current search rules.")
                 return job, scored
         raise ValueError("The selected job was not found on the current public employer board.")
-    raise ValueError("URL is not a recognised configured Greenhouse or Lever employer job.")
+    raise ValueError("URL is not a recognised public employer job.")
 
 
 def profile_value(label, existing, required=True):
@@ -259,7 +267,7 @@ def main():
         return
     print("Checking the selected public employer job...")
     try:
-        job, scored = resolve_job(cfg, args.url or args.mark_submitted)
+        job, scored = resolve_job(cfg, args.url or args.mark_submitted, require_match=not args.mark_submitted)
     except Exception as exc:
         parser.exit(1, f"Preparation stopped: {exc}\n")
     if args.mark_submitted:
@@ -270,6 +278,8 @@ def main():
         else:
             print("No submitted status recorded.")
         return
+    if job.platform not in FIELDS:
+        parser.error("Ashby jobs currently require manual application using the scan URL. You can record confirmation with --mark-submitted.")
     if tracker.status(config_path, job) == "submitted":
         print("Already marked submitted in your local tracker. Skipping to avoid a duplicate.")
         return
@@ -365,3 +375,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
