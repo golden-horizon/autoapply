@@ -9,8 +9,9 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
+from typing import Literal
 
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, Field, model_validator
 
 _logger = logging.getLogger(__name__)
 
@@ -55,6 +56,8 @@ class UserProfile(BaseModel):
     portfolio_url: str | None = None
     fallback_resume_path: str | None = None
     screening_answers: dict = {}
+    resume_paths: dict[str, str] = Field(default_factory=dict)
+    use_existing_resume_only: bool = False
 
     # Backward-compatible property — used by AI engine prompts and Lever/Indeed
     @property
@@ -98,6 +101,17 @@ class UserProfile(BaseModel):
         return data
 
 
+class DirectBoard(BaseModel):
+    platform: Literal["greenhouse", "lever", "ashby"]
+    token: str
+    company: str
+
+
+class PreviousApplication(BaseModel):
+    company: str
+    title: str
+
+
 class SearchCriteria(BaseModel):
     job_titles: list[str]
     locations: list[str]
@@ -106,6 +120,10 @@ class SearchCriteria(BaseModel):
     keywords_include: list[str] = []
     keywords_exclude: list[str] = []
     experience_levels: list[str] = ["mid", "senior"]
+    direct_boards: list[DirectBoard] = Field(default_factory=list)
+    strict_au_filter: bool = False
+    max_required_years: int | None = None
+    previous_applications: list[PreviousApplication] = Field(default_factory=list)
 
 
 class ScheduleConfig(BaseModel):
@@ -144,9 +162,10 @@ class BotConfig(BaseModel):
     max_applications_per_day: int = 50
     delay_between_applications_seconds: int = 45
     search_interval_seconds: int = 1800
-    apply_mode: str = "full_auto"  # "full_auto" | "review" | "watch"
+    apply_mode: str = "review"  # "full_auto" | "review" | "watch"
     watch_mode: bool = False  # Deprecated: use apply_mode instead
     cover_letter_enabled: bool = True
+    allow_live_direct_submit: bool = False
     cover_letter_template: str = ""
     schedule: ScheduleConfig = ScheduleConfig()
 
