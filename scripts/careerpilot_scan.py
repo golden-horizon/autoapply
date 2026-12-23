@@ -73,6 +73,9 @@ def main():
         print("Board audit:", file=sys.stderr)
         for board in sorted(stats, key=lambda row: row["company"].casefold()):
             print(f"  {board['company']} ({board['platform']}): {board['jobs']} listings; {board['status']}", file=sys.stderr)
+        failed_details = sum(board.get("details_failed", 0) for board in stats)
+        if failed_details:
+            print(f"  {failed_details} additional candidate descriptions unavailable; not treated as matches.", file=sys.stderr)
         print("Exclusion summary:", file=sys.stderr)
         for reason, count in reasons.most_common():
             print(f"  {count}: {reason}", file=sys.stderr)
