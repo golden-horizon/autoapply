@@ -4,10 +4,10 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-SYDNEY = re.compile(r"\b(sydney|parramatta|macquarie park|chatswood|hornsby|north ryde|ryde|pymble|turramurra|north sydney|st leonards|lane cove|barangaroo|artarmon|northern beaches|surry hills|ultimo|redfern|epping|waitara|asquith)\b", re.I)
+SYDNEY = re.compile(r"\b(sydney|parramatta|macquarie park|chatswood|hornsby|north ryde|ryde|pymble|turramurra|north sydney|st leonards|lane cove|barangaroo|artarmon|northern beaches|surry hills|ultimo|redfern|epping|waitara|asquith|north strathfield|strathfield|homebush|rhodes|olympic park|lindfield|gordon|killara|pennant hills|thornleigh|wahroonga|baulkham hills|bella vista|norwest|castle hill|brookvale|frenchs forest|dee why|manly|lane cove west|st ives|crows nest|neutral bay|northbridge|kingsgrove|mascot|alexandria|botany|randwick|kensington|kings cross|darlinghurst|pyrmont|chippendale|northmead|westmead|blacktown|liverpool|bankstown|burwood|bankstown airport)\b", re.I)
 REMOTE = re.compile(r"\b(remote|work from home|wfh)\b", re.I)
-REMOTE_REGION = re.compile(r"\b(australia|australian|anz|apac|worldwide|global|anywhere)\b", re.I)
-SENIOR = re.compile(r"\b(senior|sr\.?|principal|staff|director|head of|lead|manager|architect|chief|vp|svp|evp|vice president|cto|cio|ciso|ceo|cfo|coo|cso|cdo|executive director)\b", re.I)
+REMOTE_REGION = re.compile(r"\b(australia|australian|aus|anz|apac|worldwide|global|anywhere)\b", re.I)
+SENIOR = re.compile(r"\b(senior|sr\.?|principal|staff (?:engineer|scientist|researcher|architect|analyst)|director|head of|lead|manager|architect|chief|vp|svp|evp|vice president|cto|cio|ciso|ceo|cfo|coo|cso|cdo|executive director)\b", re.I)
 OFF_TRACK = re.compile(r"\b(economist|economics|accountant|accounting|bookkeeper|salesperson|sales representative|attorney|legal counsel|medical officer|nurse)\b", re.I)
 RECRUITER = re.compile(r"\b(recruitment agency|staffing agency|recruitment consultant|talent acquisition|recruiter)\b", re.I)
 UNPAID = re.compile(r"\b(unpaid|volunteer(?:ing)? position|volunteer role)\b", re.I)
@@ -50,6 +50,13 @@ TITLE_ALIASES = (
      r"\b(?:ai data engineer|artificial intelligence engineer|ml engineer|ai research engineer|machine learning intern|ai intern)\b"),
     (r"\b(?:ai safety|ai security|6g research|research fellow)\b",
      r"\b(?:ai alignment|ai assurance|model evaluation|llm security|mechanistic interpretability|6g research|ai safety|ai security)\b"),
+
+    (r"\b(?:it support|desktop support|service desk|application support|cloud support)\b",
+     r"\b(?:support officer it|it (?:and cloud )?support|it operations (?:analyst|engineer|officer|specialist)|it systems (?:support|administrator)|it technician|it officer|ict officer|ict technician|desktop technician|end user (?:computing|support)|service desk|support analyst|customer support engineer|technical customer support|cloud support|systems support|systems administrator|system administrator|application support|support associate)\b"),
+    (r"\b(?:cybersecurity|cyber security|security engineer|cloud security|security analyst|soc analyst|grc analyst|risk analyst|security consultant)\b",
+     r"\b(?:cyber security|cybersecurity|cyber support|security operations (?:centre|center|analyst|engineer|specialist)|secops|cyber risk|cyber assurance|information security|security compliance|security assurance|security governance|cyber defence|cyber defense|grc (?:analyst|officer|specialist|consultant)|vulnerability (?:analyst|engineer|management)|threat (?:analyst|intelligence analyst))\b"),
+    (r"\b(?:cloud engineer|cloud support|software engineering intern|cloud intern|ai engineer)\b",
+     r"\b(?:(?:junior|graduate|associate|entry level) (?:software|full stack|backend|back end|frontend|front end|application|network|platform|site reliability|devops|data|systems) (?:engineer|developer|analyst)|(?:software|full stack|backend|frontend|platform|cloud|network|machine learning|data|forward deployed) (?:engineer|engineering|developer) intern(?:ship)?|graduate (?:developer|technology analyst|site reliability engineer)|cloud operations|cloud infrastructure engineer)\b"),
 )
 
 
@@ -68,14 +75,14 @@ def title_match_score(title, desired_titles):
 def rejection_reason(job, max_years=None):
     if SENIOR.search(job.title):
         return "Senior or managerial title"
-    if OFF_TRACK.search(job.title):
+    if OFF_TRACK.search(job.title) or re.search(r"\b(?:physical security|security guard|loss prevention|facility security|aviation security)\b", job.title, re.I) and not re.search(r"\b(?:cyber|information security|software)\b", job.title, re.I):
         return "Outside target technical fields"
     if RECRUITER.search(job.title) or RECRUITER.search(job.company):
         return "Recruitment role or agency"
     location = job.location or ""
     if not (SYDNEY.search(location) or (REMOTE.search(location) and REMOTE_REGION.search(location))):
         return "Location not confirmed as Sydney or Australia-compatible remote"
-    if UNPAID.search(job.title) or UNPAID.search(job.description):
+    if UNPAID.search(job.title) or re.search(r"\b(?:this (?:is|will be) (?:an? )?unpaid (?:role|position|internship)|unpaid (?:role|position|internship)|volunteer(?:ing)? position)\b", job.description, re.I):
         return "Unpaid or volunteer opportunity"
     if re.search(r"\bgraduate\b", job.title, re.I) and GRADUATE_REQUIREMENT.search(job.description):
         return "Graduate programme requires final-year study or completed university degree (not confirmed)"
@@ -98,7 +105,7 @@ def rejection_reason(job, max_years=None):
             return "Existing security clearance required (not confirmed)"
         if DEGREE.search(line):
             return "Completed advanced degree required (not confirmed)"
-        if max_years is not None:
+        if max_years is not None and re.search(r"\b(?:experience|working|professional background|in (?:cyber|security|it|software|cloud|engineering|technical|data|network|devops))\b", line, re.I):
             for match in YEARS.finditer(line):
                 years = int(match.group(1) or match.group(2))
                 if years > max_years:
@@ -107,12 +114,12 @@ def rejection_reason(job, max_years=None):
 
 
 def choose_resume(title, paths, fallback=None):
-    t = title.casefold()
+    t = _key(title)
     if re.search(r"\b(ai safety|ai security|alignment|interpretability|6g|ai research|research fellow)\b", t):
         key = "ai_safety"
-    elif re.search(r"\b(cyber(?:security| security)?|soc|grc|security|risk|compliance|devsecops)\b", t):
+    elif re.search(r"\b(cyber(?:security| security)?|soc|grc|security|risk|compliance|devsecops|secops|vulnerability|threat intelligence)\b", t):
         key = "cybersecurity"
-    elif re.search(r"\b(it support|service desk|desktop support|application support|help desk|helpdesk|technical support|product support|ict support)\b", t):
+    elif re.search(r"\b(it support|service desk|desktop support|application support|help desk|helpdesk|technical support|technical customer support|customer support engineer|product support|ict support|it operations|support officer it|it and cloud support|it technician|it officer|ict officer|ict technician|support analyst|end user computing|systems support|systems administrator|system administrator|support associate)\b", t):
         key = "it_support"
     else:
         key = "software_cloud"
@@ -132,3 +139,21 @@ def _key(value):
 def previously_applied(job, history):
     company, title = _key(job.company), _key(job.title)
     return any(_key(item.company) == company and _key(item.title) == title for item in history)
+
+
+
+def matched_keywords(job, keywords):
+    combined = " " + _key(f"{job.title} {job.description}") + " "
+    matched = []
+    seen = set()
+    for keyword in keywords:
+        word = _key(keyword)
+        if word and word not in seen and f" {word} " in combined:
+            seen.add(word)
+            matched.append(keyword)
+    # One synonym group earns credit only once.
+    cyber = {"cybersecurity", "cyber security", "security"}
+    if sum(_key(k) in cyber for k in matched) > 1:
+        first = next(k for k in matched if _key(k) in cyber)
+        matched = [k for k in matched if _key(k) not in cyber or k == first]
+    return matched
