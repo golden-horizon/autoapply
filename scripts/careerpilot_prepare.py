@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bot.search.direct import DirectSearcher, TOKEN, safe_url
 from config.settings import AppConfig
 from core.au_rules import choose_resume
+from core import careerpilot_tracker as tracker
 from core.filter import score_job
 from bot.browser import BrowserManager
 
@@ -222,6 +223,10 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--url", help="URL from a matching CareerPilot scan result")
     mode.add_argument("--setup-profile", action="store_true", help="Save contact details locally, without browser or network")
+    mode.add_argument("--setup-alerts", action="store_true", help="Enable personal Gmail alerts using Windows Credential Manager")
+    mode.add_argument("--test-alerts", action="store_true", help="Test configured Windows and Gmail notifications")
+    mode.add_argument("--list-applications", action="store_true", help="Show local application statuses")
+    mode.add_argument("--mark-submitted", metavar="URL", help="Record an application you already submitted")
     args = parser.parse_args()
     config_path = args.config.expanduser().resolve()
     cfg = AppConfig.model_validate_json(config_path.read_text(encoding="utf-8-sig"))
@@ -233,11 +238,42 @@ def main():
         except (ValueError, OSError) as exc:
             parser.exit(1, f"Setup stopped: {exc}\n")
         return
+    if args.setup_alerts:
+        try:
+            tracker.setup(config_path, cfg.profile.email)
+        except Exception:
+            print("Email setup failed or was cancelled. Check 2-Step Verification, the app password and keyring installation.")
+        try:
+            tracker.desktop()
+            print("Windows test notification requested.")
+        except Exception:
+            print("Windows test notification unavailable; check winotify and notification settings.")
+        return
+    if args.test_alerts:
+        tracker.test(config_path)
+        return
+    if args.list_applications:
+        rows = tracker.records(config_path)
+        print(json.dumps(rows, ensure_ascii=False, indent=2))
+        print(f"{sum(row['status'] == 'incomplete' for row in rows)} incomplete; {sum(row['status'] == 'submitted' for row in rows)} confirmed submitted.")
+        return
     print("Checking the selected public employer job...")
     try:
-        job, scored = resolve_job(cfg, args.url)
+        job, scored = resolve_job(cfg, args.url or args.mark_submitted)
     except Exception as exc:
         parser.exit(1, f"Preparation stopped: {exc}\n")
+    if args.mark_submitted:
+        print(f"{job.company} | {job.title}")
+        if input("If you already received submission confirmation, type SUBMITTED: ").strip() == "SUBMITTED":
+            tracker.record(config_path, job, "submitted")
+            print("Recorded as submitted (your confirmation).")
+        else:
+            print("No submitted status recorded.")
+        return
+    if tracker.status(config_path, job) == "submitted":
+        print("Already marked submitted in your local tracker. Skipping to avoid a duplicate.")
+        return
+    tracker.record(config_path, job, "new")
     resume = choose_resume(job.title, cfg.profile.resume_paths)
     if not resume:
         parser.error("No approved CV for this role.")
@@ -250,6 +286,7 @@ def main():
           f"URL: {job.apply_url}\n"
           "Review the job requirements and confirm you have not already applied.")
     browser = BrowserManager(cfg)
+    preparing = False
     try:
         page = browser.get_page()
         url = job.apply_url
@@ -264,6 +301,8 @@ def main():
             return
         if route(page.url, job.platform) != route(job.apply_url, job.platform):
             raise ValueError("Application page redirected away from the verified job. No data entered.")
+        tracker.record(config_path, job, "incomplete")
+        preparing = True
         profile = cfg.profile
         first = profile_value("First name", profile.first_name)
         last = profile_value("Last name", profile.last_name)
@@ -296,11 +335,27 @@ def main():
         print(f"CV: {'file selected (check upload status in browser)' if ok else 'attach or verify manually'}")
         print("\nNo Submit action was performed. Complete screening questions and review the application in the browser.")
         print("Submit yourself only when satisfied. CareerPilot will not submit or claim an application was sent.")
-        input("Press Enter here once you have finished reviewing or submitting, to close the browser: ")
+        tracker.notify(config_path, job)
+        print("After reviewing: type SUBMITTED only if the employer confirmed receipt; SKIP if you no longer want this role; or Enter to keep it incomplete.")
+        outcome = input("Application status: ").strip().upper()
+        if outcome == "SUBMITTED":
+            tracker.record(config_path, job, "submitted")
+            print("Recorded as submitted (your confirmation).")
+        elif outcome == "SKIP":
+            tracker.record(config_path, job, "skipped")
+            print("Recorded as skipped.")
+        else:
+            print("Application remains incomplete in your local tracker.")
     except (KeyboardInterrupt, EOFError):
         print("\nPreparation stopped. Check the browser for any partially completed fields.")
+        if preparing:
+            tracker.notify(config_path, job)
     except Exception as exc:
         print(f"Preparation stopped: {exc}. Check the browser before retrying.")
+        if preparing:
+            tracker.notify(config_path, job)
+        elif tracker.status(config_path, job) != "incomplete":
+            tracker.record(config_path, job, "failed")
         try:
             input("Press Enter to close the browser: ")
         except (EOFError, KeyboardInterrupt):
