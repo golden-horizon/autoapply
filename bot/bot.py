@@ -22,6 +22,7 @@ from bot.apply.linkedin import LinkedInApplier
 from bot.apply.workday import WorkdayApplier
 from bot.browser import BrowserManager
 from bot.search.indeed import IndeedSearcher
+from bot.search.direct import DirectSearcher
 from bot.search.linkedin import LinkedInSearcher
 from core.filter import ScoredJob, detect_ats, score_job
 
@@ -35,6 +36,7 @@ logger = logging.getLogger(__name__)
 SEARCHERS = {
     "linkedin": LinkedInSearcher,
     "indeed": IndeedSearcher,
+    "direct": DirectSearcher,
 }
 
 APPLIERS: dict[str, type[BaseApplier]] = {
@@ -164,8 +166,16 @@ def run_bot(
                             scored, config, profile_dir, db=db
                         )
 
+                        if config.profile.use_existing_resume_only and not resume_path:
+                            emit(
+                                "SKIPPED", job_title=raw_job.title,
+                                company=raw_job.company, platform=raw_job.platform,
+                                message="No approved reusable CV for this role; not submitting.",
+                            )
+                            continue
+
                         # Review gate — pause for user approval in review/watch modes
-                        if config.bot.apply_mode in ("review", "watch"):
+                        if config.bot.apply_mode in ("review", "watch") or raw_job.platform in ("greenhouse", "lever", "ashby") or config.profile.use_existing_resume_only:
                             emit(
                                 "REVIEW",
                                 job_title=raw_job.title,
@@ -380,6 +390,22 @@ def _generate_docs(scored: ScoredJob, config, profile_dir: Path, db=None):
 
     skip_cover_letter = not config.bot.cover_letter_enabled
 
+    # Private approved files stay local; do not generate or transmit CV content.
+    if config.profile.use_existing_resume_only:
+        from core.au_rules import choose_resume
+
+        resume_path = choose_resume(scored.raw.title, config.profile.resume_paths)
+        if resume_path is not None:
+            version_meta = {
+                "resume_pdf_path": str(resume_path),
+                "reuse_source": "approved_local_cv",
+                "llm_provider": None,
+                "llm_model": None,
+                "resume_md_path": "",
+                "source_entry_ids": [],
+            }
+        return resume_path, None, "" if skip_cover_letter else config.bot.cover_letter_template, version_meta
+
     # --- Phase 1: Try KB assembly (LLM-powered with strict KB data) ---
     kb_result = _try_kb_assembly(scored, config, profile_dir)
     if kb_result is not None:
@@ -519,6 +545,14 @@ def _apply_to_job(scored, resume_path, cover_letter_text, config, page, db=None)
     from core.portal_auth import PortalAuthManager
 
     platform = detect_ats(scored.raw.apply_url) or scored.raw.platform
+
+    # The Australian preset is discovery/review only until live ATS behaviour
+    # has been tested and the operator explicitly enables submission.
+    if config.profile.use_existing_resume_only and not config.bot.allow_live_direct_submit:
+        return ApplyResult(
+            success=False, manual_required=True,
+            error_message="Live submission disabled; approved role requires manual completion",
+        )
 
     applier_cls = APPLIERS.get(platform)
     if not applier_cls:
