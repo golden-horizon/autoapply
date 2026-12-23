@@ -52,14 +52,21 @@ class LeverApplier(BaseApplier):
                 error_message="Lever application form not found",
             )
 
+        if getattr(profile, "use_existing_resume_only", False):
+            from bot.search.direct import safe_url
+            if not safe_url(self.page.url, "lever.co"):
+                return ApplyResult(success=False, manual_required=True, error_message="Unexpected application host")
+
         self._fill_form_fields(profile)
 
         if resume_pdf_path:
-            self._safe_upload(resume_pdf_path, [
+            uploaded = self._safe_upload(resume_pdf_path, [
                 "input[type='file'][name='resume']",
                 "input[type='file'][name*='resume']",
                 "input[type='file']",
             ])
+            if getattr(profile, "use_existing_resume_only", False) and not uploaded:
+                return ApplyResult(success=False, manual_required=True, error_message="CV upload could not be verified")
 
         self._fill_cover_letter(cover_letter_text)
         self._random_pause(0.5, 1)
@@ -79,6 +86,14 @@ class LeverApplier(BaseApplier):
                 error_message="Submit button not found on Lever form",
             )
 
+        if getattr(profile, "use_existing_resume_only", False):
+            # Fail closed on invalid/unknown native form state.
+            try:
+                valid = submit_btn.evaluate("(el) => Boolean((el.form || el.closest('form'))?.checkValidity())")
+            except Exception:
+                valid = False
+            if valid is not True or self._detect_captcha():
+                return ApplyResult(success=False, manual_required=True, error_message="Form requires manual review")
         submit_btn.click()
         self._random_pause(2, 4)
 
@@ -94,6 +109,14 @@ class LeverApplier(BaseApplier):
                 error_message=f"Lever form error: {error_text}",
             )
 
+        if getattr(profile, "use_existing_resume_only", False):
+            confirmation = self._wait_and_query(
+                'text="Your application has been submitted", text="Application submitted", '
+                'text="Thank you for applying", text="Thank you for your application"',
+                timeout=5000,
+            )
+            if not confirmation:
+                return ApplyResult(success=False, manual_required=True, error_message="Submission attempted; no confirmation found. Verify manually before retrying.")
         return ApplyResult(success=True)
 
     def _fill_form_fields(self, profile) -> None:
