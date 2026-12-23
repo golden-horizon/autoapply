@@ -6,7 +6,12 @@ until the operator explicitly confirms preparation for the selected employer.
 from __future__ import annotations
 
 import argparse
+import json
+import os
+import re
 import sys
+import tempfile
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -30,6 +35,7 @@ FIELDS = {
         "Email": ("#email, input[name='email'], input[autocomplete='email']", "email"),
         "Phone": ("#phone, input[name='phone'], input[autocomplete='tel']", "phone"),
         "LinkedIn": ("input[name='linkedin'], input[id*='linkedin' i]", "linkedin"),
+        "Location": ("input#candidate-location, input#location, input[name='location'], input[autocomplete='address-level2']", "location"),
     },
     "lever": {
         "Full name": ("input[name='name'], input[autocomplete='name']", "full_name"),
@@ -86,12 +92,39 @@ def profile_value(label, existing, required=True):
     return ""
 
 
-def safe_fill(page, selector, value):
+LABELS = {
+    "first_name": r"First Name",
+    "last_name": r"Last Name",
+    "full_name": r"Full Name|Name",
+    "email": r"Email(?: Address)?",
+    "phone": r"Phone(?: Number)?",
+    "linkedin": r"LinkedIn(?: Profile| URL| Profile URL)?",
+    "portfolio": r"Portfolio(?: URL)?",
+    "location": r"Location(?: \(City\))?|City",
+}
+
+
+def equivalent(actual, expected, key):
+    if key == "phone":
+        # International phone inputs often add display spaces or parentheses.
+        norm = lambda v: re.sub(r"[^0-9]", "", v)
+        return bool(norm(expected)) and norm(actual) == norm(expected)
+    return actual.strip() == expected.strip()
+
+
+def visible_fields(matches):
+    return [matches.nth(i) for i in range(matches.count()) if matches.nth(i).is_visible()]
+
+
+def safe_fill(page, selector, value, key=""):
     if not value:
         return False
-    matches = page.locator(selector)
-    # Never guess which of multiple visible fields is the right one.
-    visible = [matches.nth(i) for i in range(matches.count()) if matches.nth(i).is_visible()]
+    visible = visible_fields(page.locator(selector))
+    if not visible and key in LABELS:
+        # Greenhouse custom questions can have numeric IDs. Only match an
+        # exact standard contact label, never arbitrary screening questions.
+        visible = visible_fields(page.get_by_label(
+            re.compile(r"^\s*(?:" + LABELS[key] + r")\s*\*?\s*$", re.I)))
     if len(visible) != 1:
         return False
     loc = visible[0]
@@ -99,13 +132,18 @@ def safe_fill(page, selector, value):
         return False
     existing = loc.input_value()
     if existing:
-        return existing.strip() == value.strip()
+        return equivalent(existing, value, key)
     loc.fill(value, timeout=5000)
-    return loc.input_value().strip() == value.strip()
+    return equivalent(loc.input_value(), value, key)
 
 
 def attach_cv(page, path):
-    # Do not target generic file inputs, which might be cover letters or other files.
+    # A modern upload control may reset/remove the native file input after
+    # accepting a file. Check the exact filename rendered by the widget.
+    # This is not proof that the server finished receiving the upload.
+    shown = page.get_by_text(path.name, exact=True)
+    if any(x.is_visible() for x in (shown.nth(i) for i in range(shown.count()))):
+        return True
     matches = page.locator("input[type='file'][name='resume'], input[type='file'][name*='resume' i], input[type='file'][id*='resume' i]")
     if matches.count() != 1:
         return False
@@ -116,17 +154,85 @@ def attach_cv(page, path):
     if existing:
         return existing == [path.name]
     loc.set_input_files(str(path), timeout=5000)
-    return loc.evaluate("(el) => Array.from(el.files || [], f => f.name)") == [path.name]
+    try:
+        if loc.evaluate("(el) => Array.from(el.files || [], f => f.name)", timeout=1000) == [path.name]:
+            return True
+    except Exception:
+        pass
+    try:
+        shown.first.wait_for(state="visible", timeout=6000)
+        return True
+    except Exception:
+        return False
+
+
+def configure_profile(path, cfg):
+    """One-time local setup; preserve unrelated config and keep a backup."""
+    p = cfg.profile
+    print("Set your contact details locally. Press Enter to keep an existing value.")
+    def prompt(label, old):
+        return input(f"{label}" + (f" [{old}]" if old else "") + ": ").strip() or old
+    values = {
+        "first_name": prompt("First name", p.first_name),
+        "last_name": prompt("Last name", p.last_name),
+        "email": prompt("Email", p.email),
+        "phone": prompt("Phone including country code", p.phone_full if p.phone else ""),
+        "city": prompt("City", p.city),
+        "state": prompt("State", p.state),
+        "country": prompt("Country", p.country),
+        "linkedin_url": prompt("LinkedIn URL", p.linkedin_url or ""),
+        "portfolio_url": prompt("Portfolio URL (optional)", p.portfolio_url or ""),
+    }
+    if not all(values[k] for k in ("first_name", "last_name", "email", "phone", "city", "state", "country")):
+        raise ValueError("Required contact details are missing.")
+    if not re.fullmatch(r"\+?[0-9 ()-]+", values["phone"]) or not values["phone"].startswith("+"):
+        raise ValueError("Use an international phone number starting with +.")
+    if "@" not in values["email"]:
+        raise ValueError("Email address is invalid.")
+    print("These details will be stored only in your local config file. No network request is made.")
+    if input("Type SAVE to confirm: ").strip() != "SAVE":
+        print("Cancelled; no configuration changed.")
+        return
+    # Record the international phone in full to avoid duplicate country codes.
+    original = path.read_bytes()
+    data = json.loads(original.decode("utf-8-sig"))
+    data["profile"].update(values)
+    AppConfig.model_validate(data)
+    backup = path.with_name(path.name + ".profile-backup-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f"))
+    with backup.open("xb") as f:
+        f.write(original)
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as f:
+            temp = Path(f.name)
+            json.dump(data, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+        if path.read_bytes() != original:
+            raise ValueError("Config changed during setup. No replacement made.")
+        os.replace(temp, path)
+    finally:
+        if temp and temp.exists():
+            temp.unlink()
+    print("Contact profile saved locally. Review-only mode and CV paths retained.")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=Path.home()/".autoapply"/"careerpilot-test.json")
-    parser.add_argument("--url", required=True, help="URL from a matching CareerPilot scan result")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--url", help="URL from a matching CareerPilot scan result")
+    mode.add_argument("--setup-profile", action="store_true", help="Save contact details locally, without browser or network")
     args = parser.parse_args()
-    cfg = AppConfig.model_validate_json(args.config.expanduser().read_text(encoding="utf-8-sig"))
+    config_path = args.config.expanduser().resolve()
+    cfg = AppConfig.model_validate_json(config_path.read_text(encoding="utf-8-sig"))
     if cfg.bot.apply_mode != "review" or cfg.bot.allow_live_direct_submit or not cfg.profile.use_existing_resume_only:
         parser.error("Use the review-only CareerPilot preset with approved local CVs.")
+    if args.setup_profile:
+        try:
+            configure_profile(config_path, cfg)
+        except (ValueError, OSError) as exc:
+            parser.exit(1, f"Setup stopped: {exc}\n")
+        return
     print("Checking the selected public employer job...")
     try:
         job, scored = resolve_job(cfg, args.url)
@@ -167,17 +273,20 @@ def main():
             raise ValueError("Contact details incomplete. No data entered.")
         values = {"first_name": first, "last_name": last, "full_name": first+" "+last,
                   "email": email, "phone": phone, "linkedin": profile.linkedin_url or "",
-                  "portfolio": profile.portfolio_url or ""}
+                  "portfolio": profile.portfolio_url or "", "location": profile.location}
         for label, (selector, key) in FIELDS[job.platform].items():
             if route(page.url, job.platform) != route(job.apply_url, job.platform):
                 raise ValueError("The browser navigated away from the selected job.")
             if not values[key]:
                 continue
             try:
-                ok = safe_fill(page, selector, values[key])
+                ok = safe_fill(page, selector, values[key], key)
             except Exception:
                 ok = False
-            print(f"{label}: {'filled' if ok else 'review manually'}")
+            if label == "Location" and ok:
+                print("Location: entered (select the correct suggestion if required)")
+            else:
+                print(f"{label}: {'filled' if ok else 'review manually'}")
         if route(page.url, job.platform) != route(job.apply_url, job.platform):
             raise ValueError("The browser navigated away from the selected job.")
         try:
