@@ -95,6 +95,15 @@ def score_job(
 
     # --- Hard disqualifiers ---
 
+    if getattr(criteria, "strict_au_filter", False):
+        from core.au_rules import previously_applied, rejection_reason
+
+        reason = ("Previous application in imported history"
+                  if previously_applied(raw_job, criteria.previous_applications)
+                  else rejection_reason(raw_job, criteria.max_required_years))
+        if reason:
+            return ScoredJob(job_id, raw_job, 0, False, reason)
+
     # Deduplication
     if db is not None and db.exists(raw_job.external_id, raw_job.platform):
         return ScoredJob(
