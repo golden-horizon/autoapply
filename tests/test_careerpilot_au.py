@@ -4,7 +4,7 @@ from unittest.mock import patch
 from bot.search.base import RawJob
 from bot.search.direct import DirectSearcher, safe_url, plain
 from config.settings import DirectBoard, BotConfig, SearchCriteria
-from core.au_rules import rejection_reason, choose_resume, previously_applied
+from core.au_rules import rejection_reason, choose_resume, previously_applied, title_match_score
 from core.filter import score_job
 
 
@@ -94,3 +94,44 @@ def test_history_and_scoring():
     assert score_job(job(), cfg).pass_filter
     assert not score_job(job(location="Remote (USA)"), cfg).pass_filter
     assert BotConfig().apply_mode == "review"
+
+def test_live_scan_false_positives_are_rejected():
+    cfg = SimpleNamespace(
+        search_criteria=SearchCriteria(
+            job_titles=["IT Support", "Cybersecurity Analyst", "AI Research Assistant", "AI Engineer", "Cloud Engineer"],
+            locations=["Sydney", "Remote"], keywords_include=["AWS", "Python", "security", "cybersecurity", "AI", "research"],
+            strict_au_filter=True, max_required_years=2,
+        ),
+        bot=BotConfig(min_match_score=70), company_blacklist=[],
+    )
+    assert not score_job(job(title="CTO - Security and Infrastructure"), cfg).pass_filter
+    assert not score_job(job(title="Regional Research Economist, Economic Research"), cfg).pass_filter
+    assert not score_job(job(title="Mechanical Engineer"), cfg).pass_filter
+    assert score_job(job(title="Technical Support Engineer"), cfg).pass_filter
+    assert score_job(job(title="Product Support Specialist"), cfg).pass_filter
+    assert score_job(job(title="DevSecOps Engineer"), cfg).pass_filter
+    assert title_match_score("Regional Research Economist", cfg.search_criteria.job_titles) == 0
+    assert title_match_score("Cloud Engineer", cfg.search_criteria.job_titles) == 35
+
+
+def test_real_world_experience_and_graduate_patterns():
+    assert rejection_reason(job(description="Have 5-7+ years of hands-on IT support experience, ideally in a fast-paced environment"), 2)
+    assert rejection_reason(job(description="5+ years in software engineering, DevOps or platform engineering"), 2)
+    assert rejection_reason(job(description="Typically 3–5 years’ experience in cyber security operations"), 2)
+    assert rejection_reason(job(description="3 years of professional experience"), 2)
+    assert rejection_reason(job(description="2 years of experience"), 2) is None
+    assert rejection_reason(job(description="Preferred: 5+ years of experience"), 2) is None
+    assert rejection_reason(job(description="Preferred qualifications:\n5+ years of experience"), 2) is None
+    assert rejection_reason(job(title="2026 Cloud Networking and Cyber Graduate Program", description="You are a final year university student or recent graduate"), 2)
+    assert rejection_reason(job(title="Cybersecurity Intern", description="Currently pursuing a degree"), 2) is None
+
+
+def test_cv_selection_for_support_and_devsecops(tmp_path):
+    support = tmp_path / "support.pdf"
+    cyber = tmp_path / "cyber.pdf"
+    support.write_bytes(b"%PDF")
+    cyber.write_bytes(b"%PDF")
+    paths = {"it_support": str(support), "cybersecurity": str(cyber)}
+    assert choose_resume("Technical Support Engineer", paths) == support
+    assert choose_resume("Product Support Specialist", paths) == support
+    assert choose_resume("DevSecOps Engineer", paths) == cyber
