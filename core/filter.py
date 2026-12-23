@@ -95,14 +95,19 @@ def score_job(
 
     # --- Hard disqualifiers ---
 
-    if getattr(criteria, "strict_au_filter", False):
-        from core.au_rules import previously_applied, rejection_reason
+    strict_au = getattr(criteria, "strict_au_filter", False)
+    strict_title_score = 0
+    if strict_au:
+        from core.au_rules import previously_applied, rejection_reason, title_match_score
 
         reason = ("Previous application in imported history"
                   if previously_applied(raw_job, criteria.previous_applications)
                   else rejection_reason(raw_job, criteria.max_required_years))
         if reason:
             return ScoredJob(job_id, raw_job, 0, False, reason)
+        strict_title_score = title_match_score(raw_job.title, criteria.job_titles)
+        if not strict_title_score:
+            return ScoredJob(job_id, raw_job, 0, False, "No specific target role match")
 
     # Deduplication
     if db is not None and db.exists(raw_job.external_id, raw_job.platform):
@@ -134,19 +139,24 @@ def score_job(
 
     score = 0
 
-    # Title match (0-35)
-    for target_title in criteria.job_titles:
-        target_lower = target_title.lower()
-        if target_lower in title_lower:
-            score += 35
-            break
-        # Partial overlap: check if any word from target is in title
-        target_words = set(target_lower.split())
-        title_words = set(title_lower.split())
-        overlap = target_words & title_words
-        if len(overlap) >= len(target_words) * 0.5:
-            score += 20
-            break
+    # Strict AU mode requires an actual target phrase/role alias. Preserve
+    # legacy scoring for users who haven't selected it.
+    if strict_au:
+        score += strict_title_score
+    else:
+        # Title match (0-35)
+        for target_title in criteria.job_titles:
+            target_lower = target_title.lower()
+            if target_lower in title_lower:
+                score += 35
+                break
+            # Partial overlap: check if any word from target is in title
+            target_words = set(target_lower.split())
+            title_words = set(title_lower.split())
+            overlap = target_words & title_words
+            if len(overlap) >= len(target_words) * 0.5:
+                score += 20
+                break
 
     # Salary match (0-20)
     if criteria.salary_min is None:
