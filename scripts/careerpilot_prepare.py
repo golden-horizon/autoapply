@@ -16,7 +16,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from bot.search.direct import DirectSearcher, TOKEN, safe_url
+from bot.search.direct import DirectSearcher, TOKEN, safe_url, greenhouse_job
 from config.settings import AppConfig
 from core.au_rules import choose_resume
 from core.careerpilot_boards import active_boards
@@ -83,7 +83,8 @@ def resolve_job(cfg, url, *, require_match=True):
         requested = route(url, board.platform)
         if not requested or requested[1] != board.token.casefold():
             continue
-        for job in DirectSearcher()._board(board):
+        jobs = [greenhouse_job(board, requested[2])] if board.platform == "greenhouse" else DirectSearcher()._board(board, criteria=cfg.search_criteria)
+        for job in jobs:
             if route(job.apply_url, board.platform) == requested:
                 scored = score_job(job, cfg)
                 if require_match and not scored.pass_filter:
