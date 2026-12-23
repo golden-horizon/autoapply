@@ -2,8 +2,8 @@
 
 Implements: FR-044 (job scoring), FR-045 (ATS detection).
 
-Scores jobs 0-100 based on title match, salary match, location match,
-and keyword match. Applies hard disqualifiers for excluded keywords,
+Scores jobs 0-100 based on title, location and keyword match.
+Strict AU mode ranks role stage; legacy mode ranks salary. Applies hard disqualifiers for excluded keywords,
 blacklisted companies, and duplicate jobs.
 """
 
@@ -69,7 +69,7 @@ def score_job(
 
     Scoring breakdown (0-100):
       - Title match: 0-35 points
-      - Salary match: 0-20 points
+      - Salary match (legacy) or career stage (strict AU): 0-20 points
       - Location match: 0-20 points
       - Keyword match: 0-25 points
 
@@ -135,28 +135,41 @@ def score_job(
                 skip_reason=f"Excluded keyword: {kw}",
             )
 
+    # AU discovery: rank actual career fit rather than awarding 20 points
+    # for an unspecified salary. Scores are heuristics, not ATS ratings.
+    if strict_au:
+        import re
+        from core.au_rules import matched_keywords, REMOTE, YEARS
+        if criteria.remote_only and not REMOTE.search(raw_job.location):
+            return ScoredJob(job_id, raw_job, 0, False, "Remote-only preference")
+        if criteria.salary_min is not None and raw_job.salary:
+            salary_num = _extract_salary_number(raw_job.salary)
+            if salary_num is not None and salary_num < criteria.salary_min:
+                return ScoredJob(job_id, raw_job, 0, False, "Disclosed salary below preference")
+        early = re.search(r"\b(?:junior|graduate|intern(?:ship)?|entry[- ]level|trainee|apprentice|cadet)\b", raw_job.title, re.I)
+        experience = 20 if early else 10
+        if not early and any(int(m.group(1) or m.group(2)) <= 2 for m in YEARS.finditer(raw_job.description)):
+            experience = 15
+        score = strict_title_score + 20 + experience + min(len(matched_keywords(raw_job, criteria.keywords_include)) * 5, 25)
+        passed = score >= config.bot.min_match_score
+        return ScoredJob(job_id, raw_job, score, passed, None if passed else f"Score {score} below threshold {config.bot.min_match_score}")
+
     # --- Scoring ---
 
     score = 0
 
-    # Strict AU mode requires an actual target phrase/role alias. Preserve
-    # legacy scoring for users who haven't selected it.
-    if strict_au:
-        score += strict_title_score
-    else:
-        # Title match (0-35)
-        for target_title in criteria.job_titles:
-            target_lower = target_title.lower()
-            if target_lower in title_lower:
-                score += 35
-                break
-            # Partial overlap: check if any word from target is in title
-            target_words = set(target_lower.split())
-            title_words = set(title_lower.split())
-            overlap = target_words & title_words
-            if len(overlap) >= len(target_words) * 0.5:
-                score += 20
-                break
+    # Legacy scoring for other profiles.
+    for target_title in criteria.job_titles:
+        target_lower = target_title.lower()
+        if target_lower in title_lower:
+            score += 35
+            break
+        target_words = set(target_lower.split())
+        title_words = set(title_lower.split())
+        overlap = target_words & title_words
+        if len(overlap) >= len(target_words) * 0.5:
+            score += 20
+            break
 
     # Salary match (0-20)
     if criteria.salary_min is None:
@@ -236,3 +249,4 @@ def _extract_salary_number(salary_str: str) -> int | None:
         value *= 2080
 
     return int(value)
+
