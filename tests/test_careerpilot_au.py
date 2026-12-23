@@ -198,3 +198,99 @@ def test_bad_board_payload_not_reported_as_success():
     with patch("bot.search.direct.fetch_json", return_value={"error": "unexpected response"}):
         assert list(s.search(SearchCriteria(job_titles=[], locations=[], direct_boards=[b]))) == []
     assert s.board_stats[0]["status"] == "error"
+
+
+def test_staff_ml_and_level_three_titles_excluded():
+    assert rejection_reason(job(title="Staff Machine Learning Engineer (Platform)"), 2) == "Senior or managerial title"
+    assert rejection_reason(job(title="Staff Applied AI Research Scientist"), 2) == "Senior or managerial title"
+    assert rejection_reason(job(title="Security Engineer III"), 2) == "Senior or managerial title"
+    assert rejection_reason(job(title="Graduate Site Reliability Engineer"), 2) is None
+    assert rejection_reason(job(title="Support Analyst I - Level 3 Support"), 2) is None
+
+
+def test_greenhouse_compact_scan_and_detail_validation():
+    from bot.search.direct import greenhouse_job
+    board = DirectBoard(platform="greenhouse", token="example", company="Example")
+    criteria = SearchCriteria(job_titles=["IT Support"], locations=["Sydney"], direct_boards=[board], strict_au_filter=True, max_required_years=2)
+    def listed(id, title, location):
+        return {"id": id, "title": title, "absolute_url": f"https://job-boards.greenhouse.io/example/jobs/{id}", "location": {"name": location}}
+    target = listed(10, "Technical Support Engineer", "Sydney")
+    overseas = listed(11, "Technical Support Engineer", "New York")
+    senior = listed(12, "Staff IT Support Engineer", "Sydney")
+    no_match = listed(13, "Marketing Assistant", "Sydney")
+    with patch("bot.search.direct.fetch_json", side_effect=[{"jobs": [target, overseas, senior, no_match]}, {**target, "content": "<p>Python and AWS</p>"}]) as fetch, patch("bot.search.direct.time.sleep"):
+        results = list(DirectSearcher().search(criteria, configured_only=True))
+    assert len(results) == 4
+    assert results[0].description == "Python and AWS"
+    assert fetch.call_count == 2
+    assert fetch.call_args_list[0].args[1] == {"content": "false"}
+    assert fetch.call_args_list[1].args[0].endswith("/jobs/10")
+    with patch("bot.search.direct.fetch_json", return_value={**target, "id": 20}):
+        try:
+            greenhouse_job(board, 10)
+            assert False, "Mismatched ID was accepted"
+        except ValueError:
+            pass
+
+
+def test_failed_greenhouse_detail_is_not_a_match():
+    board = DirectBoard(platform="greenhouse", token="example", company="Example")
+    criteria = SearchCriteria(job_titles=["IT Support"], locations=["Sydney"], direct_boards=[board], strict_au_filter=True)
+    def listed(id, title):
+        return {"id": id, "title": title, "absolute_url": f"https://job-boards.greenhouse.io/example/jobs/{id}", "location": {"name": "Sydney"}}
+    target, other = listed(1,"Technical Support Engineer"), listed(2,"Marketing Assistant")
+    scanner = DirectSearcher()
+    with patch("bot.search.direct.fetch_json", side_effect=[{"jobs": [target,other]}, TimeoutError("detail timeout")]), patch("bot.search.direct.time.sleep"):
+        results = list(scanner.search(criteria, configured_only=True))
+    assert len(results) == 1 and results[0].title == "Marketing Assistant"
+    assert scanner.board_stats[0]["status"] == "partial"
+    assert scanner.board_stats[0]["details_failed"] == 1
+
+
+def test_fetch_retries_timeout_and_decodes_gzip():
+    import gzip
+    import json
+    from unittest.mock import MagicMock
+    from bot.search.direct import fetch_json
+    response = MagicMock()
+    response.__enter__.return_value = response
+    response.status = 200
+    response.headers = {"Content-Encoding": "gzip"}
+    response.read.return_value = gzip.compress(json.dumps({"jobs": []}).encode())
+    opener = MagicMock()
+    opener.open.side_effect = [TimeoutError("timeout"), response]
+    with patch("bot.search.direct.build_opener", return_value=opener), patch("bot.search.direct.time.sleep") as sleep:
+        assert fetch_json("https://api.example.invalid/jobs") == {"jobs": []}
+    assert opener.open.call_count == 2 and sleep.call_count == 1
+    assert opener.open.call_args.kwargs["timeout"] == 45
+
+
+def test_no_retry_rate_limit_or_oversize_decoded():
+    import gzip
+    from urllib.error import HTTPError
+    from unittest.mock import MagicMock
+    from bot.search.direct import fetch_json
+    url = "https://api.example.invalid/jobs"
+    opener = MagicMock()
+    opener.open.side_effect = HTTPError(url, 429, "rate limit", None, None)
+    with patch("bot.search.direct.build_opener", return_value=opener), patch("bot.search.direct.time.sleep") as sleep:
+        try:
+            fetch_json(url)
+            assert False, "rate limit ignored"
+        except HTTPError:
+            pass
+    assert opener.open.call_count == 1 and sleep.call_count == 0
+    response = MagicMock()
+    response.__enter__.return_value = response
+    response.status = 200
+    response.headers = {"Content-Encoding": "gzip"}
+    response.read.return_value = gzip.compress(b"a" * 2048)
+    opener = MagicMock()
+    opener.open.return_value = response
+    with patch("bot.search.direct.build_opener", return_value=opener), patch("bot.search.direct.MAX_RESPONSE_BYTES", 1024):
+        try:
+            fetch_json(url)
+            assert False, "oversized decompressed response accepted"
+        except ValueError as e:
+            assert "Decoded" in str(e)
+    assert opener.open.call_count == 1
