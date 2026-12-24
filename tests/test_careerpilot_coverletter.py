@@ -103,3 +103,10 @@ def test_pdf_contact_header(tmp_path):
     _,pdf=write_draft(tmp_path,profile,draft_letter(JOB,CV,profile))
     content=PdfReader(pdf).pages[0].extract_text()
     assert "EXAMPLE APPLICANT" in content and "applicant@example.org" in content and "Sydney, NSW" in content
+
+
+def test_slash_style_preserves_original_title():
+    job = SimpleNamespace(title="IT & Cloud Support",company="Example",description="Google Workspace")
+    body = draft_letter(job,CV,PROFILE)
+    assert "IT / Cloud Support" in body and "&" not in body
+    assert job.title == "IT & Cloud Support"
