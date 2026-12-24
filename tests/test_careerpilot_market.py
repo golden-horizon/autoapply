@@ -230,3 +230,28 @@ def test_unverified_separated_from_candidate_count(tmp_path):
         result=market.scan(config,cfg)
     assert result["candidate_count"]==0 and result["unverified_link_count"]==1
     assert result["unverified_links"][0]["application_url"]=="https://www.seek.com.au/job/12345678"
+
+def test_group_cross_board_and_same_board():
+    rows = [dict(company=c,title="Graduate Data Engineer",location=loc,application_url=url)
+            for c,loc,url in [
+                ("News Corp Australia","Surry Hills, Sydney NSW (Hybrid)","https://www.seek.com.au/job/123"),
+                ("News Corp","Sydney NSW","https://au.indeed.com/viewjob?jk=1234567890abcdef"),
+                ("RecordPoint Software USA LLC","Sydney NSW","https://au.indeed.com/viewjob?jk=1111111111111111"),
+                ("RecordPoint","Sydney NSW","https://au.indeed.com/viewjob?jk=2222222222222222")]]
+    kept = market.group_alerts(rows)
+    assert len(kept)==2
+    assert [r["possible_duplicates"][0]["application_url"] for r in kept]==[rows[i]["application_url"] for i in (1,3)]
+
+def test_preserve_different_roles_and_suburbs():
+    first=dict(company="Example",title="IT Support",location="Pymble NSW",application_url="https://www.seek.com.au/job/12")
+    other=dict(first, location="Epping NSW",application_url="https://www.seek.com.au/job/13")
+    third=dict(first, title="IT Support Weekend",application_url="https://www.seek.com.au/job/14")
+    assert len(market.group_alerts([first,other,third]))==3
+
+def test_prefer_direct_keep_alternate():
+    direct=dict(company="Example",title="IT Support",location="Sydney",application_url="https://job-boards.greenhouse.io/example/jobs/12")
+    other=dict(direct,application_url="https://www.seek.com.au/job/13")
+    assert market.group_alerts([dict(direct),other],[direct])==[]
+    assert len(direct["possible_duplicates"])==1
+    assert direct["possible_duplicates"][0]["application_url"]==other["application_url"]
+    assert market.is_recruiter_company("Bluefin Resources Pty Limited")
