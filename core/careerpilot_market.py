@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit, urlencode
 from core import careerpilot_tracker as tracker
 from core.au_rules import (SENIOR, RECRUITER, OFF_TRACK, SYDNEY, REMOTE, REMOTE_REGION,
-                           title_match_score, rejection_reason, choose_resume, previously_applied)
+                           title_match_score, rejection_reason, choose_resume, previously_applied, is_recruiter_company)
 
 # Optional CareerPilot-Jobs label allows the user to explicitly include other
 # university, defence, government and research/fellowship alerts.
@@ -26,12 +26,52 @@ QUERY = ('-in:spam -in:trash -in:sent -in:drafts {label:CareerPilot-Jobs '
 ENABLED = "market_alert_import_enabled"
 MAX_BYTES = 2_000_000
 URL_RE = re.compile(r'https://[^\s<>\[\]"\x00-\x20]+', re.I)
-SEEK_CARD = re.compile(
-    r'(?im)^logo\s*\n\[https://[^\n\]]+\]\s*\n'
-    r'(?P<title>[^\n]+)\n(?P<company>[^\n]+)\n\s*'
-    r'(?P<location>[^\n]+)\n(?P<summary>[\s\S]*?)'
-    r'(?P<link>https://(?:au\.seek\.com|www\.seek\.com\.au|seek\.com\.au)/job/\d+)',
-)
+# Email card boundaries are the actual listing links, not logos (which are
+# absent from some SEEK cards). Do not infer title/location from arbitrary prose.
+SEEK_LINE = re.compile(r"(?im)^\s*\[?(https://(?:au\.seek\.com|www\.seek\.com\.au|seek\.com\.au)/job/[^\s\]\n]+)\]?\s*$")
+INDEED_LINE = re.compile(r"(?im)^\s*(https://(?:au\.indeed\.com|www\.indeed\.com|indeed\.com|indeed\.com\.au|www\.indeed\.com\.au)/(?:rc/clk(?:/dl)?|pagead/clk(?:/dl)?|viewjob)\?[^\s]+)\s*$")
+LOCATION_HINT = re.compile(r"\b(?:NSW|VIC|QLD|ACT|SA|WA|TAS|NT|Sydney|Melbourne|Brisbane|Canberra|Perth|Adelaide|Hobart|Darwin|Australia|remote|New South Wales|Victoria|Queensland|Tasmania|Western Australia|South Australia)\b",re.I)
+
+def cards(body, source):
+    pattern = SEEK_LINE if source == "SEEK" else INDEED_LINE
+    previous = 0
+    for m in pattern.finditer(body):
+        link = m[1]
+        block = body[previous:m.start()].strip()
+        first = previous == 0
+        previous = m.end()
+        if source == "SEEK":
+            # The first card may be preceded by the recommendations header.
+            # Select the last actual logo boundary if present, else the last
+            # paragraph break before an unambiguous title/company/location.
+            logos = list(re.finditer(r"(?im)^logo\s*\n\[https://[^\n\]]+\]\s*\n",block))
+            if logos: block = block[logos[-1].end():].strip()
+            lines = [line.strip() for line in block.splitlines() if line.strip()]
+            # Without the logo, the first block can include a preamble. Find
+            # consecutive lines followed by a location, but only when unique.
+            if first and not logos:
+                locations = [i for i,x in enumerate(lines) if i>=2 and LOCATION_HINT.search(x) and len(x)<160
+                             and not x.startswith(("*","[","https://"))]
+                if len(locations)!=1: continue
+                lines = lines[locations[0]-2:]
+            if len(lines)<3: continue
+            title,company,location = lines[:3]
+            summary = "\n".join(lines[3:])
+        else:
+            # Each Indeed card is a paragraph; the first is preceded by a
+            # header and a search-results URL separated by blank lines.
+            if first:
+                block = re.split(r"\n\s*\n",block)[-1].strip()
+            lines = [line.strip() for line in block.splitlines() if line.strip()]
+            if len(lines)<2 or " - " not in lines[1]: continue
+            title = lines[0]
+            company,location = lines[1].rsplit(" - ",1)
+            summary = "\n".join(lines[2:])
+        if (not LOCATION_HINT.search(location) and not SYDNEY.search(location)) or len(location)>180:
+            continue
+        if not title or not company or any(v.startswith(("[","https://","*")) or len(v)>180 for v in (title,company)):
+            continue
+        yield link,title,company,location,summary
 
 def host_is(host, domain):
     return host == domain or host.endswith("." + domain)
@@ -54,7 +94,7 @@ def canonical(raw):
             if m: return "LinkedIn", "https://www.linkedin.com/jobs/view/" + m[1] + "/"
         if host_is(h, "indeed.com") or host_is(h, "indeed.com.au"):
             jk = (q.get("jk") or [""])[0]
-            if p in ("/viewjob", "/rc/clk", "/pagead/clk") and re.fullmatch(r"[a-fA-F0-9]{8,32}", jk):
+            if p in ("/viewjob", "/rc/clk", "/pagead/clk", "/rc/clk/dl", "/pagead/clk/dl") and len(q.get("jk", [])) == 1 and re.fullmatch(r"[a-fA-F0-9]{16}", jk):
                 return "Indeed", "https://au.indeed.com/viewjob?jk=" + jk.lower()
         if host_is(h, "apsjobs.gov.au") and p.rstrip("/") == "/s/job-details":
             ident = (q.get("Id") or q.get("id") or [""])[0]
@@ -137,9 +177,9 @@ def parse_message(raw):
         if not isinstance(body, str): continue
         body = body.replace("\r\n","\n")
         if part.get_content_type() == "text/plain":
-            if source == "SEEK":
-                for m in SEEK_CARD.finditer(body):
-                    add(m["link"],m["title"],m["company"],m["location"],m["summary"])
+            if source in ("SEEK","Indeed"):
+                for card in cards(body,source):
+                    add(*card)
             for m in URL_RE.finditer(body): add(m[0])
         else:
             parser = Anchors()
@@ -163,7 +203,7 @@ def shortlist(items, cfg, history):
                 or any(r["status"] in ("submitted","skipped") and r["company"].strip().casefold()==company.casefold()
                        and r["title"].strip().casefold()==title.casefold() for r in history)):
             excluded["Previous application"] += 1; continue
-        if title and (SENIOR.search(title) or OFF_TRACK.search(title) or RECRUITER.search(title) or RECRUITER.search(company)):
+        if title and (SENIOR.search(title) or OFF_TRACK.search(title) or RECRUITER.search(title) or is_recruiter_company(company)):
             excluded["Senior, off-track or recruitment title"] += 1; continue
         if location and not (SYDNEY.search(location) or REMOTE.search(location) and REMOTE_REGION.search(location)):
             excluded["Location outside target area"] += 1; continue
@@ -177,13 +217,14 @@ def shortlist(items, cfg, history):
                                                       description=item["summary"]), targets.max_required_years)
             if reason:
                 excluded[reason] += 1; continue
-        if company and any(company.casefold() == x.strip().casefold() for x in getattr(targets,"company_blacklist", [])):
+        if company and any(x.strip() and x.strip().casefold() in company.casefold() for x in getattr(cfg,"company_blacklist", [])):
             excluded["Blacklisted company"] += 1; continue
         cv = choose_resume(title,cfg.profile.resume_paths) if strength else None
         candidates.append({"source":item["source"],"portal":item["portal"],"title":item["title"],
                            "company":item["company"],"location":item["location"],
                            "application_url":item["application_url"],
-                           "title_match":bool(strength),"selected_cv":cv.name if cv else None,
+                           "title_match":bool(strength),"details_complete":bool(title and company and location and strength),
+                           "selected_cv":cv.name if cv else None,
                            "application_mode":"manual review",
                            "review_reason":"Email alert only; confirm employer, location, full requirements and vacancy is open."})
     candidates.sort(key=lambda x:(x["title_match"],bool(x["location"]),bool(x["company"])),reverse=True)
@@ -248,8 +289,13 @@ def scan(config_path,cfg,days=14,max_messages=50):
                 url = item["application_url"]
                 if url not in jobs or sum(bool(item[k]) for k in ("title","company","location"))>sum(bool(jobs[url][k]) for k in ("title","company","location")):
                     jobs[url]=item
-        candidates,excluded = shortlist(jobs.values(),cfg,tracker.records(config_path))
-        return {"candidate_count":len(candidates),"messages_matched":len(ids),"messages_read":sum(counts.values()),
+        all_candidates,excluded = shortlist(jobs.values(),cfg,tracker.records(config_path))
+        candidates = [c for c in all_candidates if c["details_complete"]]
+        unresolved_links = [c for c in all_candidates if not c["details_complete"]]
+        return {"candidate_count":len(candidates),"unverified_link_count":len(unresolved_links),
+                "unverified_links":unresolved_links,
+                "candidates_by_source":dict(Counter(c["source"] for c in candidates)),
+                "messages_matched":len(ids),"messages_read":sum(counts.values()),
                 "messages_skipped":skipped,"messages_outside_limit":max(0,len(ids)-max_messages),
                 "alerts_by_source":dict(counts),"alerts_without_recognised_listing_links":dict(unresolved),
                 "unique_listing_links":len(jobs),"exclusions":dict(excluded),"candidates":candidates}
