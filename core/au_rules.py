@@ -10,6 +10,15 @@ REMOTE_REGION = re.compile(r"\b(australia|australian|aus|anz|apac|worldwide|glob
 SENIOR = re.compile(r"\b(senior|sr\.?|principal|staff(?:[ /-]+[\w]+){0,6}[ /-]+(?:engineer|scientist|researcher|architect|analyst|developer|specialist)|director|head of|lead|manager|architect|(?:engineer|analyst|developer|specialist) (?:iii|iv|v|[3-5])|chief|vp|svp|evp|vice president|cto|cio|ciso|ceo|cfo|coo|cso|cdo|executive director)\b", re.I)
 OFF_TRACK = re.compile(r"\b(economist|economics|accountant|accounting|bookkeeper|salesperson|sales representative|attorney|legal counsel|medical officer|nurse)\b", re.I)
 RECRUITER = re.compile(r"\b(recruitment agency|staffing agency|recruitment consultant|talent acquisition|recruiter)\b", re.I)
+# Known third-party hiring providers from Australian job alerts. Match names
+# rather than generic "talent", "people" or "HR" in an employer's name.
+AGENCY = re.compile(r"^(?:peoplebank|hays|sustainrecruit|next\s*gen\s*hr|ethan talent|clicks it recruitment)\b", re.I)
+
+def is_recruiter_company(company):
+    name = (company or "").strip()
+    return bool(RECRUITER.search(name) or AGENCY.search(name)
+                or re.search(r"\b(?:recruitment|staffing|labour hire)\b", name, re.I))
+
 UNPAID = re.compile(r"\b(unpaid|volunteer(?:ing)? position|volunteer role)\b", re.I)
 # Deliberately use clear mandatory language; optional/preferred qualifications
 # are not treated as proven hard exclusions.
@@ -80,7 +89,7 @@ def rejection_reason(job, max_years=None):
         return "Senior or managerial title"
     if OFF_TRACK.search(job.title) or re.search(r"\b(?:physical security|security guard|loss prevention|facility security|aviation security)\b", job.title, re.I) and not re.search(r"\b(?:cyber|information security|software)\b", job.title, re.I):
         return "Outside target technical fields"
-    if RECRUITER.search(job.title) or RECRUITER.search(job.company):
+    if RECRUITER.search(job.title) or is_recruiter_company(job.company):
         return "Recruitment role or agency"
     if UNPAID.search(job.title) or re.search(r"\b(?:this (?:is|will be) (?:an? )?unpaid (?:role|position|internship)|unpaid (?:role|position|internship)|volunteer(?:ing)? position)\b", job.description, re.I):
         return "Unpaid or volunteer opportunity"
