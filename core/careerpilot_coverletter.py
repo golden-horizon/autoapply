@@ -156,6 +156,15 @@ def ai_review_letter(job, text, name):
         f"Kind regards,\n{name}"])
 
 def draft_letter(job, cv_text, profile):
+    """Format the letter only. Leave the application and tracker titles intact."""
+    body = _compose_letter(job, cv_text, profile)
+    # Preserve registered employer names even when the company uses an ampersand.
+    company = clean(job.company)
+    return company.join(part.replace("P&C", "Parents and Citizens Association").replace(
+        "MITRE ATT&CK", "MITRE tactics / techniques").replace("&", "/") for part in body.split(company))
+
+
+def _compose_letter(job, cv_text, profile):
     """Select concrete CV statements; never convert job requirements into claims."""
     title, company = clean(job.title), clean(job.company)
     if not title or not company or max(len(title), len(company)) > 200:
