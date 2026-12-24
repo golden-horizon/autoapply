@@ -77,7 +77,11 @@ def review(config,profile,job,files):
         cmd=input("Action: ").strip().upper()
         if not cmd: return
         if cmd=="OPEN":
-            if not webbrowser.open(job.apply_url): print("Open the listing URL above.")
+            if job.platform=="seek" and sys.platform=="win32":
+                from core.careerpilot_seek import launch
+                launch(config,job)
+                print("Check your SEEK account before sharing documents.")
+            elif not webbrowser.open(job.apply_url): print("Open the listing URL above.")
             if sys.platform=="win32": os.startfile(str(cv.parent))
         elif cmd=="LATER":
             tracker.notify(config,job)
@@ -106,7 +110,9 @@ def main():
     p.add_argument("--days",type=int,default=14)
     p.add_argument("--description",type=Path,help="UTF-8 text file with the full job description for one selected role")
     p.add_argument("--paste-description",action="store_true",help="Paste full job text locally, ending with DONE on its own line")
+    p.add_argument("--seek",action="store_true",help="Use the Windows SEEK document and screening panel")
     args=p.parse_args()
+    if args.seek and sys.platform!="win32": p.error("The SEEK panel requires Windows.")
     if args.description and args.paste_description: p.error("Choose one description source.")
     config=args.config.expanduser().resolve()
     try:
@@ -121,6 +127,8 @@ def main():
     except Exception as exc:
         p.exit(1,f"Import unavailable ({type(exc).__name__}). Check Gmail setup and connection.\n")
     rows=select_rows(result["candidates"],args.find)
+    if args.seek:
+        rows=[r for r in rows if r["portal"]=="SEEK"]
     if not rows:
         print("No matching SEEK or Indeed alert in this scan. Try without --find or use --days 30.")
         return
@@ -157,10 +165,14 @@ def main():
     if "lead auditor" in job.description.casefold():
         print("Check Lead Auditor training requirements before applying. No audit qualification is assumed.")
     files=prepare(config,cfg.profile,job)
-    review(config,cfg.profile,job,files)
+    if args.seek:
+        from core.careerpilot_seek import panel
+        panel(config,cfg.profile,job,files)
+    else:
+        review(config,cfg.profile,job,files)
 
 if __name__=="__main__":
     try: main()
     except (KeyboardInterrupt,EOFError): print("Stopped.")
-    except (ValueError,OSError,subprocess.SubprocessError) as exc:
+    except (ValueError,OSError,RuntimeError,subprocess.SubprocessError) as exc:
         sys.exit(f"Preparation stopped: {exc}")
