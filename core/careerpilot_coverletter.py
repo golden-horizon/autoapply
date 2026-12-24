@@ -142,16 +142,14 @@ def ai_review_letter(job, text, name):
     def has(label,*terms):
         return any(label in h.lower() and all(t in st.lower() for t in terms) for h,st in rows)
     if not (has("guardrail","100 cases","expected behaviour","failure conditions")
-            and has("ai trainer","reviewed","technical ai","corrections")
-            and has("junior cybersecurity consultant","security reviews")
-            and has("junior cybersecurity consultant","findings","recommendations")):
+            and has("ai trainer","reviewed","technical ai","corrections")):
         return None
     employer = " at Outlier" if re.search(r"AI Trainer\s*\|\s*Outlier\b",text,re.I) else ""
     return "\n\n".join([
         "Dear Hiring Team,",
         f"I’m applying for the {clean(job.title)} role at {clean(job.company)}. I’m particularly interested in the work behind certification decisions, where a reviewer needs to see what was tested, what happened and how the evidence supports a finding.",
         "In an independent AI safety project, I designed 100 test cases to evaluate how well AI guardrails work. I documented the expected behaviour and what would count as a failure. My aim was to give another reviewer enough detail to repeat a test and challenge my conclusions.",
-        f"As an AI Trainer{employer}, I reviewed technical AI responses and documented corrections. In my earlier role as a Junior Cybersecurity Consultant, I supported security reviews and explained findings and recommended next steps. In both roles, I learnt to explain why an issue mattered and what someone could do about it.",
+        f"As an AI Trainer{employer}, I reviewed technical AI responses and documented corrections. I learnt to explain where an answer went wrong, why the error mattered and how to correct it. That same attention to detail would help me give clear feedback to a team preparing for an audit.",
         *(["I also volunteer as an IT administrator, supporting Google Workspace and helping manage access to shared files. That experience gives me a practical perspective on the controls I review, especially how permissions affect the people who use a system every day."] if has("volunteer","google workspace","shared-drive permissions") else []),
         f"I’d bring that approach to {clean(job.company)}’s technical reviews. I’d be glad to walk you through a test case and discuss how I would document the evidence, flag gaps and follow up with the team.",
         "Thank you for considering my application.",
