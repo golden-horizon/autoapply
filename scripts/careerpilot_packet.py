@@ -63,7 +63,7 @@ def copy_text(text):
 
 def review(config,profile,job,files):
     cv,txt,pdf=files
-    print("Draft based on your CV and email alert. Check the full job requirements and review before uploading.")
+    print("Draft based on approved CV evidence and the available job text. Check the full job requirements and review before uploading.")
     print(txt.read_text(encoding="utf-8"))
     print("Application folder:",cv.parent)
     print("Listing:",job.apply_url)
@@ -104,7 +104,10 @@ def main():
     p.add_argument("--config",type=Path,default=Path.home()/".autoapply/careerpilot-test.json")
     p.add_argument("--find",default="",help="Part of the employer name, title or listing URL")
     p.add_argument("--days",type=int,default=14)
+    p.add_argument("--description",type=Path,help="UTF-8 text file with the full job description for one selected role")
+    p.add_argument("--paste-description",action="store_true",help="Paste full job text locally, ending with DONE on its own line")
     args=p.parse_args()
+    if args.description and args.paste_description: p.error("Choose one description source.")
     config=args.config.expanduser().resolve()
     try:
         cfg=AppConfig.model_validate_json(config.read_text(encoding="utf-8-sig"))
@@ -134,6 +137,25 @@ def main():
     if row.get("possible_duplicates"):
         print("Related listings found. Check you have not already applied:")
         for other in row["possible_duplicates"]: print(other["application_url"])
+    if args.description or args.paste_description:
+        if args.description:
+            if args.description.stat().st_size>300000: p.error("Description too large.")
+            description=args.description.read_text(encoding="utf-8-sig")
+        else:
+            print("Paste the job description, then type DONE on a separate line.")
+            lines=[]
+            while True:
+                line=input()
+                if line.strip()=="DONE": break
+                lines.append(line)
+            description="\n".join(lines)
+        if not 60<=len(description.strip())<=100000: p.error("Check the length of the supplied description.")
+        job.description=description.strip()
+        print("Using your supplied job description.")
+    else:
+        print("Using the email excerpt only. For full text use --paste-description.")
+    if "lead auditor" in job.description.casefold():
+        print("Check Lead Auditor training requirements before applying. No audit qualification is assumed.")
     files=prepare(config,cfg.profile,job)
     review(config,cfg.profile,job,files)
 
