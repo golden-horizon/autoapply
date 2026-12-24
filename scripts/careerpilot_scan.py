@@ -74,6 +74,8 @@ def main():
             market_result["duplicates_of_direct_matches"] = len(market_result["candidates"]) - len(unique)
             market_result["candidate_count"] = len(unique)
             market_result["candidates"] = unique[:max(0, args.limit)]
+            market_result["candidates_by_source"] = dict(Counter(m["source"] for m in unique))
+            market_result.pop("unverified_links", None)
         except Exception as exc:
             market_result = {"error": type(exc).__name__,
                              "message": "Email import unavailable; check configuration or run careerpilot_market.py --setup."}
