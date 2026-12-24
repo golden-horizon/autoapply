@@ -12,7 +12,7 @@ OFF_TRACK = re.compile(r"\b(economist|economics|accountant|accounting|bookkeeper
 RECRUITER = re.compile(r"\b(recruitment agency|staffing agency|recruitment consultant|talent acquisition|recruiter)\b", re.I)
 # Known third-party hiring providers from Australian job alerts. Match names
 # rather than generic "talent", "people" or "HR" in an employer's name.
-AGENCY = re.compile(r"^(?:peoplebank|hays|sustainrecruit|next\s*gen\s*hr|ethan talent|clicks it recruitment)\b", re.I)
+AGENCY = re.compile(r"^(?:bluefin resources|peoplebank|hays|sustainrecruit|next\s*gen\s*hr|ethan talent|clicks it recruitment)\b", re.I)
 
 def is_recruiter_company(company):
     name = (company or "").strip()
