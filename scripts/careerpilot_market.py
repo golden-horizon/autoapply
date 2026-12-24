@@ -17,6 +17,7 @@ def main():
     p.add_argument("--days",type=int,default=14)
     p.add_argument("--max-messages",type=int,default=50)
     p.add_argument("--limit",type=int,default=30)
+    p.add_argument("--include-unverified",action="store_true",help="Also show links without matching title, employer or location")
     args=p.parse_args()
     path=args.config.expanduser().resolve()
     if not path.is_file(): p.error("Configuration not found.")
@@ -28,6 +29,8 @@ def main():
         cfg=AppConfig.model_validate_json(path.read_text(encoding="utf-8-sig"))
         result=market.scan(path,cfg,args.days,args.max_messages)
         result["candidates"]=result["candidates"][:max(0,args.limit)]
+        unverified = result.pop("unverified_links",[])
+        if args.include_unverified: result["unverified_links"] = unverified[:max(0,args.limit)]
         print(json.dumps(result,indent=2,ensure_ascii=True))
         print("Email discovery only; no applications submitted. Listing availability and eligibility are unverified.",file=sys.stderr)
     except Exception as e:
