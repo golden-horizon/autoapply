@@ -230,6 +230,63 @@ def shortlist(items, cfg, history):
     candidates.sort(key=lambda x:(x["title_match"],bool(x["location"]),bool(x["company"])),reverse=True)
     return candidates, excluded
 
+# Group suggestions for review only. Never update the submission ledger from
+# an alias, a shared city or a title match.
+ALIASES = {"news corp australia": "news corp",
+           "recordpoint software usa": "recordpoint"}
+
+def normal(value):
+    return " ".join(re.findall(r"\w+", (value or "").casefold()))
+
+def role_key(row):
+    company = re.sub(r" (?:pty limited|pty ltd|limited|ltd|llc)$", "", normal(row.get("company")))
+    company = ALIASES.get(company, company)
+    title = normal(row.get("title"))
+    location = normal(row.get("location"))
+    if not company or not title or not location:
+        return None
+    return company, title
+
+def compatible_locations(a, b):
+    def area(text):
+        return " ".join(re.sub(r"\b(?:nsw|new south wales|australia|hybrid|on site|onsite)\b", "", normal(text)).split())
+    a, b = area(a), area(b)
+    if not a or not b:
+        return False
+    return a == b or ("sydney" in (a,b) and bool(SYDNEY.search(b if a=="sydney" else a))
+                      and not REMOTE.search(a+" "+b))
+
+def group_alerts(rows, direct=()):
+    """Prefer employer listings. Keep distinct URLs even for probable reposts."""
+    groups = {}
+    exact = {}
+    kept = []
+    def index(row):
+        key = role_key(row)
+        if key:
+            groups.setdefault(key, []).append(row)
+        link = canonical(row["application_url"])
+        if link:
+            exact[link[1]] = row
+    for row in direct:
+        index(row)
+    for row in rows:
+        link = canonical(row["application_url"])
+        if link and link[1] in exact:
+            continue
+        options = groups.get(role_key(row), [])
+        hits = [x for x in options if compatible_locations(x["location"], row["location"])]
+        if len(hits) == 1:
+            parent = hits[0]
+            parent.setdefault("possible_duplicates", []).append(
+                {k:row.get(k) for k in ("source","portal","company","title","location","application_url")})
+            if link:
+                exact[link[1]] = parent
+        else:
+            kept.append(row)
+            index(row)
+    return kept
+
 def connection(config_path):
     address = tracker.setting(config_path,"email_sender")
     if not address or not tracker.GMAIL.fullmatch(address):
@@ -258,7 +315,7 @@ def setup(config_path):
     finally: mail.logout()
     print("Job-alert import enabled.")
 
-def scan(config_path,cfg,days=14,max_messages=50):
+def scan(config_path,cfg,days=14,max_messages=50,direct=()):
     if tracker.setting(config_path,ENABLED) != "yes":
         raise RuntimeError("Job-alert import not enabled; run careerpilot_market.py --setup.")
     days = max(1,min(30,int(days)))
@@ -292,7 +349,13 @@ def scan(config_path,cfg,days=14,max_messages=50):
         all_candidates,excluded = shortlist(jobs.values(),cfg,tracker.records(config_path))
         candidates = [c for c in all_candidates if c["details_complete"]]
         unresolved_links = [c for c in all_candidates if not c["details_complete"]]
+        before = len(candidates)
+        direct_urls = {link[1] for row in direct if (link := canonical(row["application_url"]))}
+        identical = sum(c["application_url"] in direct_urls for c in candidates)
+        candidates = group_alerts(candidates, direct)
         return {"candidate_count":len(candidates),"unverified_link_count":len(unresolved_links),
+                "duplicates_of_direct_matches":identical,
+                "possible_duplicates_grouped":before-len(candidates)-identical,
                 "unverified_links":unresolved_links,
                 "candidates_by_source":dict(Counter(c["source"] for c in candidates)),
                 "messages_matched":len(ids),"messages_read":sum(counts.values()),
