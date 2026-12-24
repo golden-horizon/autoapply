@@ -1,6 +1,6 @@
 """Prepare one selected Greenhouse or Lever application in a visible browser.
 
-Never clicks Submit or guesses screening answers. CVs stay on the computer
+Never clicks Submit or guesses screening answers. Confirmed local screening facts may be filled on matching questions. CVs stay on the computer
 until the operator explicitly confirms preparation for the selected employer.
 """
 from __future__ import annotations
@@ -21,6 +21,7 @@ from config.settings import AppConfig
 from core.au_rules import choose_resume
 from core.careerpilot_boards import active_boards
 from core.careerpilot_coverletter import draft_letter, read_cv, write_draft
+from core.careerpilot_screening import setup_screening, autofill_screening
 from core import careerpilot_tracker as tracker
 from core.filter import score_job
 
@@ -38,6 +39,7 @@ FIELDS = {
         "Email": ("#email, input[name='email'], input[autocomplete='email']", "email"),
         "Phone": ("#phone, input[name='phone'], input[autocomplete='tel']", "phone"),
         "LinkedIn": ("input[name='linkedin'], input[id*='linkedin' i]", "linkedin"),
+        "Website": ("input[name='website'], input[id='website']", "website"),
         "Location": ("input#candidate-location, input#location, input[name='location'], input[autocomplete='address-level2']", "location"),
     },
     "lever": {
@@ -110,6 +112,7 @@ LABELS = {
     "phone": r"Phone(?: Number)?",
     "linkedin": r"LinkedIn(?: Profile| URL| Profile URL)?",
     "portfolio": r"Portfolio(?: URL)?",
+    "website": r"Website(?: URL)?",
     "location": r"Location(?: \(City\))?|City",
 }
 
@@ -275,6 +278,7 @@ def main():
     mode.add_argument("--url", help="URL from a matching CareerPilot scan result")
     mode.add_argument("--cover-letter", metavar="URL", help="Create a local cover letter draft and PDF for a selected employer posting (no browser or upload)")
     mode.add_argument("--setup-profile", action="store_true", help="Save contact details locally, without browser or network")
+    mode.add_argument("--setup-screening", action="store_true", help="Confirm reusable screening facts locally, without employer access")
     mode.add_argument("--setup-alerts", action="store_true", help="Enable personal Gmail alerts using Windows Credential Manager")
     mode.add_argument("--test-alerts", action="store_true", help="Test configured Windows and Gmail notifications")
     mode.add_argument("--list-applications", action="store_true", help="Show local application statuses")
@@ -284,6 +288,12 @@ def main():
     cfg = AppConfig.model_validate_json(config_path.read_text(encoding="utf-8-sig"))
     if cfg.bot.apply_mode != "review" or cfg.bot.allow_live_direct_submit or not cfg.profile.use_existing_resume_only:
         parser.error("Use the review-only CareerPilot preset with approved local CVs.")
+    if args.setup_screening:
+        try:
+            setup_screening(config_path)
+        except (ValueError, OSError) as exc:
+            parser.exit(1, f"Screening setup stopped: {exc}\n")
+        return
     if args.setup_profile:
         try:
             configure_profile(config_path, cfg)
@@ -371,7 +381,7 @@ def main():
             url = f"https://jobs.lever.co/{route(url, job.platform)[1]}/{route(url, job.platform)[2]}/apply"
         page.goto(url, wait_until="domcontentloaded", timeout=45000)
         print("\nRead the job in the browser. If necessary, click its Apply button yourself.")
-        print("When the application form is visible, type PREPARE to fill standard contact fields and attach the selected CV. This may send your data to the employer's ATS.")
+        print("When the application form is visible, type PREPARE to fill standard contact fields, confirmed screening answers and attach the selected CV. This may send your data to the employer's ATS.")
         if input("Type PREPARE (or Enter to cancel): ").strip() != "PREPARE":
             print("Cancelled; no CV or contact details entered by CareerPilot.")
             return
@@ -388,7 +398,7 @@ def main():
             raise ValueError("Contact details incomplete. No data entered.")
         values = {"first_name": first, "last_name": last, "full_name": first+" "+last,
                   "email": email, "phone": phone, "linkedin": profile.linkedin_url or "",
-                  "portfolio": profile.portfolio_url or "", "location": profile.location}
+                  "portfolio": profile.portfolio_url or "", "website": profile.portfolio_url or "", "location": profile.location}
         for label, (selector, key) in FIELDS[job.platform].items():
             if route(page.url, job.platform) != route(job.apply_url, job.platform):
                 raise ValueError("The browser navigated away from the selected job.")
@@ -409,6 +419,7 @@ def main():
         except Exception:
             ok = False
         print(f"CV: {'file selected (check upload status in browser)' if ok else 'attach or verify manually'}")
+        autofill_screening(page, config_path, lambda: route(page.url, job.platform) == route(job.apply_url, job.platform))
         offer_cover_letter(page, cfg, job, resume)
         print("\nNo Submit action was performed. Complete screening questions and review the application in the browser.")
         print("Submit yourself only when satisfied. CareerPilot will not submit or claim an application was sent.")
