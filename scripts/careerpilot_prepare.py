@@ -20,9 +20,9 @@ from bot.search.direct import DirectSearcher, TOKEN, safe_url, greenhouse_job
 from config.settings import AppConfig
 from core.au_rules import choose_resume
 from core.careerpilot_boards import active_boards
+from core.careerpilot_coverletter import draft_letter, read_cv, write_draft
 from core import careerpilot_tracker as tracker
 from core.filter import score_job
-from bot.browser import BrowserManager
 
 
 PLATFORMS = {
@@ -56,7 +56,7 @@ def route(url, platform):
     u = urlsplit(url)
     parts = u.path.strip("/").split("/")
     if platform == "greenhouse":
-        if u.hostname not in ("job-boards.greenhouse.io", "boards.greenhouse.io"):
+        if u.hostname not in ("job-boards.greenhouse.io", "boards.greenhouse.io", "job-boards.anz.greenhouse.io", "job-boards.eu.greenhouse.io"):
             return None
         if len(parts) != 3 or parts[1] != "jobs" or not parts[2].isdigit():
             return None
@@ -147,14 +147,14 @@ def safe_fill(page, selector, value, key=""):
     return equivalent(loc.input_value(), value, key)
 
 
-def attach_cv(page, path):
+def attach_document(page, path, selector, *, accept_existing=True):
     # A modern upload control may reset/remove the native file input after
     # accepting a file. Check the exact filename rendered by the widget.
     # This is not proof that the server finished receiving the upload.
     shown = page.get_by_text(path.name, exact=True)
     if any(x.is_visible() for x in (shown.nth(i) for i in range(shown.count()))):
-        return True
-    matches = page.locator("input[type='file'][name='resume'], input[type='file'][name*='resume' i], input[type='file'][id*='resume' i]")
+        return accept_existing
+    matches = page.locator(selector)
     if matches.count() != 1:
         return False
     loc = matches.first
@@ -162,7 +162,7 @@ def attach_cv(page, path):
         return False
     existing = loc.evaluate("(el) => Array.from(el.files || [], f => f.name)")
     if existing:
-        return existing == [path.name]
+        return accept_existing and existing == [path.name]
     loc.set_input_files(str(path), timeout=5000)
     try:
         if loc.evaluate("(el) => Array.from(el.files || [], f => f.name)", timeout=1000) == [path.name]:
@@ -174,6 +174,48 @@ def attach_cv(page, path):
         return True
     except Exception:
         return False
+
+
+CV_SELECTOR = "input[type='file'][name='resume'], input[type='file'][name*='resume' i], input[type='file'][id*='resume' i]"
+COVER_SELECTOR = "input[type='file'][name='cover_letter'], input[type='file'][name='coverLetter'], input[type='file'][name='coverletter'], input[type='file'][id='cover_letter']"
+COVER_LABEL = re.compile(r"^\s*Cover[ -]?Letter\s*\*?\s*$", re.I)
+
+
+def attach_cv(page, path):
+    return attach_document(page, path, CV_SELECTOR)
+
+
+def offer_cover_letter(page, cfg, job, resume):
+    """Only enter a locally generated letter after separate review and approval."""
+    if not cfg.bot.cover_letter_enabled:
+        return
+    files = page.locator(COVER_SELECTOR)
+    fields = visible_fields(page.get_by_label(COVER_LABEL))
+    text_fields = [f for f in fields if f.evaluate("(el) => el.tagName === 'TEXTAREA'")]
+    if files.count() != 1 and len(text_fields) != 1:
+        print("Cover letter: no unambiguous standard field detected (manual draft available with --cover-letter).")
+        return
+    try:
+        body = draft_letter(job, read_cv(resume), cfg.profile)
+        print("\nCOVER LETTER DRAFT — review all claims before approving:\n" + body)
+        if input("\nType ATTACH to use this cover letter, or Enter to skip: ").strip() != "ATTACH":
+            print("Cover letter skipped.")
+            return
+        if route(page.url, job.platform) != route(job.apply_url, job.platform):
+            raise ValueError("Application page changed. No letter entered.")
+        if files.count() == 1:
+            with tempfile.TemporaryDirectory(prefix="careerpilot-letter-") as folder:
+                _, pdf = write_draft(folder, cfg.profile, body)
+                ok = attach_document(page, pdf, COVER_SELECTOR, accept_existing=False)
+        else:
+            field = text_fields[0]
+            ok = field.is_enabled() and field.is_editable() and not field.input_value()
+            if ok:
+                field.fill(body, timeout=5000)
+                ok = field.input_value() == body
+        print("Cover letter: " + ("entered; check in browser" if ok else "review or attach manually"))
+    except Exception as exc:
+        print(f"Cover letter unavailable: {exc}. Application remains open for manual review.")
 
 
 def configure_profile(path, cfg):
@@ -231,6 +273,7 @@ def main():
     parser.add_argument("--config", type=Path, default=Path.home()/".autoapply"/"careerpilot-test.json")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--url", help="URL from a matching CareerPilot scan result")
+    mode.add_argument("--cover-letter", metavar="URL", help="Create a local cover letter draft and PDF for a selected employer posting (no browser or upload)")
     mode.add_argument("--setup-profile", action="store_true", help="Save contact details locally, without browser or network")
     mode.add_argument("--setup-alerts", action="store_true", help="Enable personal Gmail alerts using Windows Credential Manager")
     mode.add_argument("--test-alerts", action="store_true", help="Test configured Windows and Gmail notifications")
@@ -268,7 +311,7 @@ def main():
         return
     print("Checking the selected public employer job...")
     try:
-        job, scored = resolve_job(cfg, args.url or args.mark_submitted, require_match=not args.mark_submitted)
+        job, scored = resolve_job(cfg, args.url or args.mark_submitted or args.cover_letter, require_match=bool(args.url))
     except Exception as exc:
         parser.exit(1, f"Preparation stopped: {exc}\n")
     if args.mark_submitted:
@@ -279,8 +322,29 @@ def main():
         else:
             print("No submitted status recorded.")
         return
+    if args.cover_letter:
+        if tracker.status(config_path, job) == "submitted":
+            parser.error("This job is already marked submitted.")
+        resume = choose_resume(job.title, cfg.profile.resume_paths)
+        if not resume:
+            parser.error("No approved CV for this role.")
+        print(f"{job.company} | {job.title} | {job.location}")
+        if not scored.pass_filter:
+            print(f"Review required: {scored.skip_reason}")
+        try:
+            body = draft_letter(job, read_cv(resume), cfg.profile)
+            print("\n" + body)
+            print("\nThe same draft filenames will be reused locally. No document will be sent.")
+            if input("Type SAVE to save the draft PDF and editable text, or Enter to cancel: ").strip() != "SAVE":
+                print("Draft not saved.")
+                return
+            txt, pdf = write_draft(config_path.parent / "cover-letter", cfg.profile, body)
+            print(f"Draft text: {txt}\nDraft PDF: {pdf}\nReview before uploading manually.")
+        except (ImportError, ValueError, OSError) as exc:
+            parser.exit(1, f"Cover letter unavailable: {exc}. Install pypdf and reportlab if needed.\n")
+        return
     if job.platform not in FIELDS:
-        parser.error("Ashby jobs currently require manual application using the scan URL. You can record confirmation with --mark-submitted.")
+        parser.error("Ashby jobs currently require manual application using the scan URL. Use --cover-letter for a local draft and --mark-submitted to record confirmation.")
     if tracker.status(config_path, job) == "submitted":
         print("Already marked submitted in your local tracker. Skipping to avoid a duplicate.")
         return
@@ -296,6 +360,7 @@ def main():
           f"CV: {resume.name}\n"
           f"URL: {job.apply_url}\n"
           "Review the job requirements and confirm you have not already applied.")
+    from bot.browser import BrowserManager
     browser = BrowserManager(cfg)
     preparing = False
     try:
@@ -344,6 +409,7 @@ def main():
         except Exception:
             ok = False
         print(f"CV: {'file selected (check upload status in browser)' if ok else 'attach or verify manually'}")
+        offer_cover_letter(page, cfg, job, resume)
         print("\nNo Submit action was performed. Complete screening questions and review the application in the browser.")
         print("Submit yourself only when satisfied. CareerPilot will not submit or claim an application was sent.")
         tracker.notify(config_path, job)
