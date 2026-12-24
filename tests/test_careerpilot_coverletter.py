@@ -88,14 +88,12 @@ AI Guardrail Project | Independent
 • Designed 100 cases with expected behaviour and failure conditions.
 RELEVANT EXPERIENCE
 AI Trainer | Outlier
-• Reviewed technical AI outputs and documented corrections.
-Junior Cybersecurity Consultant | Example
-• Supported security reviews for clients.
-• Documented findings and recommendations for clients."""
+• Reviewed technical AI outputs and documented corrections."""
     job=SimpleNamespace(title="AI Security Coordinator",company="Example",description="Technical reviews and Lead Auditor certification required.")
     profile=SimpleNamespace(full_name="Test Applicant",resume_paths={"ai_safety":"example.pdf"})
     with patch("core.careerpilot_coverletter.read_cv",return_value=extra):
         body=draft_letter(job,CV,profile)
+        assert "consultant" not in body.lower()
         assert "100 test cases" in body and "Outlier" in body and "Lead Auditor" not in body
     assert "100 test cases" not in draft_letter(job,CV,PROFILE)
 
