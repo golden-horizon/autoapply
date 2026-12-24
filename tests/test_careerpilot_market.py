@@ -1,0 +1,118 @@
+from email.message import EmailMessage
+from types import SimpleNamespace
+from core import careerpilot_market as market
+
+def test_canonical_listing_links():
+    assert market.canonical("https://au.seek.com/job/12345678?tracking=abc")==("SEEK","https://www.seek.com.au/job/12345678")
+    assert market.canonical("https://www.linkedin.com/comm/jobs/view/cyber-security-123456/?trk=email")==("LinkedIn","https://www.linkedin.com/jobs/view/123456/")
+    assert market.canonical("https://au.indeed.com/rc/clk?jk=0123456789abcdef&from=email")==("Indeed","https://au.indeed.com/viewjob?jk=0123456789abcdef")
+    assert market.canonical("https://www.apsjobs.gov.au/s/job-details?Id=a05OY00000SFIm5YAH&title=example")==("APS Jobs","https://www.apsjobs.gov.au/s/job-details?Id=a05OY00000SFIm5YAH")
+    assert market.canonical("https://iworkfor.nsw.gov.au/job/cyber-analyst-12345")[0]=="I Work for NSW"
+    assert market.canonical("https://job-boards.anz.greenhouse.io/sqc/jobs/123")[0]=="Employer ATS"
+    assert market.canonical("https://www.sparai.org/projects/f26/rec123")[0]=="AI safety fellowship"
+
+def test_reject_opaque_and_untrusted_links():
+    for link in ("https://email.s.seek.com.au/uni/ss/c/opaque",
+                 "https://www.seek.com.au.evil.example/job/123",
+                 "https://www.seek.com.au@evil.example/job/123",
+                 "https://www.seek.com.au:444/job/123",
+                 "https://www.seek.com.au/job/123/redirect",
+                 "https://www.seek.com.au/redirect?url=https://www.seek.com.au/job/123",
+                 "http://www.seek.com.au/job/123"):
+        assert market.canonical(link) is None
+
+def fixture():
+    msg=EmailMessage()
+    msg["From"]="SEEK Recommendations <noreply@s.seek.com.au>"
+    msg["Subject"]="New jobs"
+    msg.set_content("""Your recommendations
+
+logo
+[https://images.example/logo.png]
+
+Cyber Security Analyst
+Example Company
+
+Macquarie Park, Sydney NSW (Hybrid)
+ * Security operations
+
+[https://au.seek.com/job/12345678?tracking=example]
+
+logo
+[https://images.example/logo.png]
+
+IT Support Officer
+Example Two
+
+Melbourne VIC
+ * Help desk
+
+[https://au.seek.com/job/87654321?tracking=example]
+""")
+    msg.add_alternative('<a href="https://www.seek.com.au/job/12345678">View job</a><a href="https://email.s.seek.com.au/uni/ss/c/opaque">Tracked</a>',subtype="html")
+    return msg
+
+def test_seek_cards_and_duplicates():
+    rows,source,_=market.parse_message(fixture().as_bytes())
+    assert source=="SEEK" and len(rows)==2
+    assert rows[0]["title"]=="Cyber Security Analyst"
+    assert rows[0]["company"]=="Example Company"
+    assert rows[0]["location"]=="Macquarie Park, Sydney NSW (Hybrid)"
+
+def test_shortlist_excludes_wrong_location_and_submitted(tmp_path):
+    rows,_,_=market.parse_message(fixture().as_bytes())
+    cv=tmp_path/"cv.pdf";cv.write_bytes(b"approved")
+    cfg=SimpleNamespace(search_criteria=SimpleNamespace(job_titles=["cyber security analyst","it support"],previous_applications=[],max_required_years=2),
+                        profile=SimpleNamespace(resume_paths={"cybersecurity":str(cv)}))
+    results,excluded=market.shortlist(rows,cfg,[])
+    assert len(results)==1 and results[0]["selected_cv"]=="cv.pdf"
+    assert excluded["Location outside target area"]==1
+    results,excluded=market.shortlist(rows,cfg,[{"status":"submitted","url":"https://au.seek.com/job/12345678","company":"Example Company","title":"Cyber Security Analyst"}])
+    assert not results and excluded["Already submitted or skipped"]==1
+
+def test_unverified_html_links_are_never_claimed_eligible():
+    msg=EmailMessage()
+    msg["From"]="Job alert <jobalerts@linkedin.com>"
+    msg["Subject"]="Jobs for you"
+    msg.set_content("See jobs.")
+    msg.add_alternative('<a href="https://www.linkedin.com/jobs/view/123456/">Technical Support Engineer</a>',subtype="html")
+    rows,source,_=market.parse_message(msg.as_bytes())
+    cfg=SimpleNamespace(search_criteria=SimpleNamespace(job_titles=["it support"],previous_applications=[],max_required_years=2),
+                        profile=SimpleNamespace(resume_paths={}))
+    result,_=market.shortlist(rows,cfg,[])
+    assert source=="LinkedIn" and result[0]["company"] is None and result[0]["location"] is None
+    assert result[0]["application_mode"]=="manual review"
+
+def test_scan_peeks_only_and_reports_incomplete(tmp_path):
+    from unittest.mock import patch
+    raw=fixture().as_bytes()
+    class FakeMail:
+        def __init__(self): self.calls=[]
+        def uid(self, cmd, *args):
+            self.calls.append((cmd,args))
+            if cmd=="SEARCH": return "OK",[b"1 2"]
+            if args[1]=="(RFC822.SIZE)":
+                return "OK",[b"1 (RFC822.SIZE "+str(len(raw)).encode()+b")"]
+            if args[1]=="(BODY.PEEK[])": return "OK",[(b"body",raw)]
+            raise AssertionError("Unexpected IMAP action")
+        def logout(self): pass
+    config=tmp_path/"config.json"
+    cfg=SimpleNamespace(search_criteria=SimpleNamespace(job_titles=["cyber security analyst"],previous_applications=[],max_required_years=2),
+                        profile=SimpleNamespace(resume_paths={}))
+    market.tracker.setting(config,market.ENABLED,"yes")
+    fake=FakeMail()
+    with patch.object(market,"connection",return_value=fake):
+        result=market.scan(config,cfg,max_messages=1)
+    assert result["messages_matched"]==2 and result["messages_read"]==1
+    assert result["messages_outside_limit"]==1 and result["candidate_count"]==1
+    assert fake.calls[0][0]=="SEARCH" and "X-GM-RAW" in fake.calls[0][1]
+    assert fake.calls[2][1][1]=="(BODY.PEEK[])"
+
+def test_disabled_never_connects(tmp_path):
+    from unittest.mock import patch
+    config=tmp_path/"config.json"
+    with patch.object(market,"connection") as connect:
+        try: market.scan(config,None)
+        except RuntimeError: pass
+        else: raise AssertionError("Should require explicit opt-in")
+    connect.assert_not_called()
