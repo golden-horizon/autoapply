@@ -315,7 +315,7 @@ def setup(config_path):
     finally: mail.logout()
     print("Job-alert import enabled.")
 
-def scan(config_path,cfg,days=14,max_messages=50,direct=()):
+def scan(config_path,cfg,days=14,max_messages=50,direct=(),*,with_excerpts=False):
     if tracker.setting(config_path,ENABLED) != "yes":
         raise RuntimeError("Job-alert import not enabled; run careerpilot_market.py --setup.")
     days = max(1,min(30,int(days)))
@@ -349,6 +349,9 @@ def scan(config_path,cfg,days=14,max_messages=50,direct=()):
         all_candidates,excluded = shortlist(jobs.values(),cfg,tracker.records(config_path))
         candidates = [c for c in all_candidates if c["details_complete"]]
         unresolved_links = [c for c in all_candidates if not c["details_complete"]]
+        if with_excerpts:
+            for row in candidates:
+                row["excerpt"] = " ".join(jobs[row["application_url"]]["summary"].split())[:1500]
         before = len(candidates)
         direct_urls = {link[1] for row in direct if (link := canonical(row["application_url"]))}
         identical = sum(c["application_url"] in direct_urls for c in candidates)
