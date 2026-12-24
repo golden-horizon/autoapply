@@ -22,6 +22,7 @@ def main():
     parser.add_argument("--audit", action="store_true", help="Show board coverage and rejection reasons")
     parser.add_argument("--configured-only", action="store_true", help="Compare using only the originally configured boards")
     parser.add_argument("--include-review", action="store_true", help="Also list below-threshold roles that passed all hard filters")
+    parser.add_argument("--include-market", action="store_true", help="Include opted-in Gmail job-alert candidates separately")
     args = parser.parse_args()
     config_path = args.config.expanduser().resolve()
     cfg = AppConfig.model_validate_json(config_path.read_text(encoding="utf-8-sig"))
@@ -62,7 +63,23 @@ def main():
             item["matched_keywords"] = matched_keywords(job, cfg.search_criteria.keywords_include)
         matches.append(item)
     matches.sort(key=lambda item: (item["score"], item["company"], item["title"]), reverse=True)
-    print(json.dumps(matches[:max(0, args.limit)], indent=2, ensure_ascii=False))
+    if args.include_market:
+        from core import careerpilot_market as market
+        direct = matches[:max(0, args.limit)]
+        try:
+            market_result = market.scan(config_path, cfg)
+            direct_urls = {market.canonical(m["application_url"])[1] for m in matches
+                           if market.canonical(m["application_url"])}
+            unique = [m for m in market_result["candidates"] if m["application_url"] not in direct_urls]
+            market_result["duplicates_of_direct_matches"] = len(market_result["candidates"]) - len(unique)
+            market_result["candidate_count"] = len(unique)
+            market_result["candidates"] = unique[:max(0, args.limit)]
+        except Exception as exc:
+            market_result = {"error": type(exc).__name__,
+                             "message": "Email import unavailable; check configuration or run careerpilot_market.py --setup."}
+        print(json.dumps({"direct_matches": direct, "market_alerts": market_result}, indent=2, ensure_ascii=True))
+    else:
+        print(json.dumps(matches[:max(0, args.limit)], indent=2, ensure_ascii=False))
     print(f"{len(matches)} matches; no applications submitted.", file=sys.stderr)
     stats = searcher.board_stats
     ok = sum(row["status"] == "ok" for row in stats)
