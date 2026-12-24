@@ -67,22 +67,18 @@ def main():
         from core import careerpilot_market as market
         direct = matches[:max(0, args.limit)]
         try:
-            market_result = market.scan(config_path, cfg)
-            direct_urls = {market.canonical(m["application_url"])[1] for m in matches
-                           if market.canonical(m["application_url"])}
-            unique = [m for m in market_result["candidates"] if m["application_url"] not in direct_urls]
-            market_result["duplicates_of_direct_matches"] = len(market_result["candidates"]) - len(unique)
-            market_result["candidate_count"] = len(unique)
-            market_result["candidates"] = unique[:max(0, args.limit)]
-            market_result["candidates_by_source"] = dict(Counter(m["source"] for m in unique))
+            market_result = market.scan(config_path, cfg, direct=matches)
+            market_result["candidates"] = market_result["candidates"][:max(0, args.limit)]
             market_result.pop("unverified_links", None)
         except Exception as exc:
             market_result = {"error": type(exc).__name__,
                              "message": "Email import unavailable; check configuration or run careerpilot_market.py --setup."}
-        print(json.dumps({"direct_matches": direct, "market_alerts": market_result}, indent=2, ensure_ascii=True))
+        total = len(matches) + market_result["candidate_count"] if "candidate_count" in market_result else None
+        print(json.dumps({"combined_shortlist_count": total, "direct_matches": direct,
+                          "market_alerts": market_result}, indent=2, ensure_ascii=True))
     else:
         print(json.dumps(matches[:max(0, args.limit)], indent=2, ensure_ascii=False))
-    print(f"{len(matches)} matches; no applications submitted.", file=sys.stderr)
+    print(f"{len(matches)} direct matches; no applications submitted.", file=sys.stderr)
     stats = searcher.board_stats
     ok = sum(row["status"] == "ok" for row in stats)
     print(f"Board coverage: {ok}/{len(stats)} fully read; {discovered} public listings examined.", file=sys.stderr)
