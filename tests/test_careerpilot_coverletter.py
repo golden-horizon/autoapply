@@ -77,3 +77,31 @@ def test_no_cover_letter_upload_without_explicit_approval():
          patch("scripts.careerpilot_prepare.attach_document") as attach:
         offer_cover_letter(page,cfg,JOB,"example.pdf")
     attach.assert_not_called()
+
+def test_full_description_prioritises_project():
+    job=SimpleNamespace(title="Technical Support Engineer",description="Python evaluation tests for language model outputs")
+    assert select_evidence(CV,job)[0][0]=="AI Evaluation Prototype"
+
+def test_cross_cv_ai_review_uses_evidence_only():
+    extra="""SELECTED PROJECTS
+AI Guardrail Project | Independent
+• Designed 100 cases with expected behaviour and failure conditions.
+RELEVANT EXPERIENCE
+AI Trainer | Outlier
+• Reviewed technical AI outputs and documented corrections.
+Junior Cybersecurity Consultant | Example
+• Supported security reviews for clients.
+• Documented findings and recommendations for clients."""
+    job=SimpleNamespace(title="AI Security Coordinator",company="Example",description="Technical reviews and Lead Auditor certification required.")
+    profile=SimpleNamespace(full_name="Test Applicant",resume_paths={"ai_safety":"example.pdf"})
+    with patch("core.careerpilot_coverletter.read_cv",return_value=extra):
+        body=draft_letter(job,CV,profile)
+        assert "100 test cases" in body and "Outlier" in body and "Lead Auditor" not in body
+    assert "100 test cases" not in draft_letter(job,CV,PROFILE)
+
+def test_pdf_contact_header(tmp_path):
+    from pypdf import PdfReader
+    profile=SimpleNamespace(full_name="Example Applicant",city="Sydney",state="NSW",email="applicant@example.org",phone_full="0400000000")
+    _,pdf=write_draft(tmp_path,profile,draft_letter(JOB,CV,profile))
+    content=PdfReader(pdf).pages[0].extract_text()
+    assert "EXAMPLE APPLICANT" in content and "applicant@example.org" in content and "Sydney, NSW" in content
