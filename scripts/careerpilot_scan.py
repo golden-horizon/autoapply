@@ -10,6 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bot.search.direct import DirectSearcher
 from config.settings import AppConfig
+from core import careerpilot_review as review_tools
 from core.filter import score_job
 from core.au_rules import choose_resume, matched_keywords
 from core import careerpilot_tracker as tracker
@@ -26,6 +27,7 @@ def main():
     args = parser.parse_args()
     config_path = args.config.expanduser().resolve()
     cfg = AppConfig.model_validate_json(config_path.read_text(encoding="utf-8-sig"))
+    prior = review_tools.submitted(config_path)
     matches = []
     seen = set()
     reasons = Counter()
@@ -49,7 +51,11 @@ def main():
             reasons["Already " + row["status"]] += 1
             continue
         resume = choose_resume(job.title, cfg.profile.resume_paths)
+        evidence = review_tools.assess(job, resume)
+        prior_url = prior.get(review_tools.identity(job.company, job.title))
         item = {
+            "priority": max(0, min(100, result.score + evidence["adjustment"])),
+            "evidence": evidence,
             "company": job.company, "title": job.title.strip(), "location": job.location,
             "score": result.score, "application_url": job.apply_url,
             "approved_cv_available": bool(resume),
@@ -57,12 +63,15 @@ def main():
             "selected_cv": resume.name if resume else None,
             "application_mode": "manual review" if borderline or job.platform == "ashby" else "prepare for review",
         }
+        if prior_url:
+            item["possible_repeat_of"] = prior_url
+            item["application_mode"] = "manual review"
         if borderline:
             item["review_reason"] = result.skip_reason
         if args.audit:
             item["matched_keywords"] = matched_keywords(job, cfg.search_criteria.keywords_include)
         matches.append(item)
-    matches.sort(key=lambda item: (item["score"], item["company"], item["title"]), reverse=True)
+    matches.sort(key=lambda item: ("possible_repeat_of" not in item, "review_reason" not in item, item["priority"], item["score"], item["company"], item["title"]), reverse=True)
     if args.include_market:
         from core import careerpilot_market as market
         direct = matches[:max(0, args.limit)]
