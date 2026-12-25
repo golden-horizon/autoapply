@@ -12,6 +12,7 @@ import webbrowser
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from config.settings import AppConfig
+from core import careerpilot_review as review_tools
 from core import careerpilot_market as market, careerpilot_tracker as tracker
 from core.au_rules import choose_resume
 from core.careerpilot_coverletter import read_cv, draft_letter, write_draft
@@ -35,6 +36,8 @@ def job_from_row(row):
 def prepare(config,profile,job):
     if tracker.status(config, job) in ("submitted","skipped"):
         raise ValueError("Already submitted or skipped in the local tracker.")
+    if review_tools.identity(job.company, job.title) in review_tools.submitted(config):
+        raise ValueError("Possible repeat of a submitted role. Compare the vacancy IDs manually.")
     cv = choose_resume(job.title,profile.resume_paths)
     if not cv:
         raise ValueError("No approved CV for this job.")
