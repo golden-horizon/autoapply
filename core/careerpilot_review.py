@@ -121,7 +121,8 @@ def tailor(job, source, root):
             label = block[4].strip()
             if not active:
                 active = label in {"TECHNICAL SKILLS", "CORE SKILLS", "TECHNICAL / RESEARCH CAPABILITIES"}
-            elif label in {"RELEVANT EXPERIENCE", "SELECTED AI SECURITY / RESEARCH PROJECTS"}:
+            elif label in {"RELEVANT EXPERIENCE", "SELECTED AI SECURITY / RESEARCH PROJECTS",
+                          "SELECTED SOFTWARE AND CLOUD PROJECTS"}:
                 end = block[1]
                 break
             elif "|" in label:
