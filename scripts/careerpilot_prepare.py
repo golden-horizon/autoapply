@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bot.search.direct import DirectSearcher, TOKEN, safe_url, greenhouse_job
 from config.settings import AppConfig
+from core import careerpilot_review as review_tools
 from core.au_rules import choose_resume
 from core.careerpilot_boards import active_boards
 from core.careerpilot_coverletter import draft_letter, read_cv, write_draft
@@ -40,7 +41,7 @@ FIELDS = {
         "Phone": ("#phone, input[name='phone'], input[autocomplete='tel']", "phone"),
         "LinkedIn": ("input[name='linkedin'], input[id*='linkedin' i]", "linkedin"),
         "Website": ("input[name='website'], input[id='website']", "website"),
-        "Location": ("input#candidate-location, input#location, input[name='location'], input[autocomplete='address-level2']", "location"),
+        "Location": ("input#candidate-location, input#location, input[name='location']", "location"),
     },
     "lever": {
         "Full name": ("input[name='name'], input[autocomplete='name']", "full_name"),
@@ -50,6 +51,13 @@ FIELDS = {
         "Portfolio": ("input[name='urls[Portfolio]']", "portfolio"),
     },
 }
+
+for fields in FIELDS.values():
+    fields.update({
+        "City": ("input[autocomplete='address-level2'], input[name='city']", "city"),
+        "Postcode": ("input[autocomplete='postal-code'], input[name='postcode'], input[name='zip_code']", "postcode"),
+    })
+
 
 def route(url, platform):
     """Accept only ordinary public ATS application routes, without query data."""
@@ -113,7 +121,9 @@ LABELS = {
     "linkedin": r"LinkedIn(?: Profile| URL| Profile URL)?",
     "portfolio": r"Portfolio(?: URL)?",
     "website": r"Website(?: URL)?",
-    "location": r"Location(?: \(City\))?|City",
+    "location": r"Location",
+    "city": r"City|Suburb|Location \(City\)",
+    "postcode": r"Postal Code|Postcode|ZIP Code",
 }
 
 
@@ -141,6 +151,12 @@ def safe_fill(page, selector, value, key=""):
     if len(visible) != 1:
         return False
     loc = visible[0]
+    if key in ("city", "postcode") and not loc.evaluate(
+        """el => el.tagName === 'INPUT' && ['text','search','tel','number'].includes(el.type)
+            && !/preferred|desired|work location|birth|relocation|previous/i.test(
+                [el.name, el.id, el.placeholder, el.getAttribute('aria-label'),
+                 ...Array.from(el.labels || [], l => l.textContent)].join(' '))"""):
+        return False
     if not loc.is_enabled() or not loc.is_editable():
         return False
     existing = loc.input_value()
@@ -233,6 +249,7 @@ def configure_profile(path, cfg):
         "email": prompt("Email", p.email),
         "phone": prompt("Phone including country code", p.phone_full if p.phone else ""),
         "city": prompt("City", p.city),
+        "zip_code": prompt("Postcode (optional)", p.zip_code),
         "state": prompt("State", p.state),
         "country": prompt("Country", p.country),
         "linkedin_url": prompt("LinkedIn URL", p.linkedin_url or ""),
@@ -283,11 +300,27 @@ def main():
     mode.add_argument("--test-alerts", action="store_true", help="Test configured Windows and Gmail notifications")
     mode.add_argument("--list-applications", action="store_true", help="Show local application statuses")
     mode.add_argument("--mark-submitted", metavar="URL", help="Record an application you already submitted")
+    mode.add_argument("--report", action="store_true", help="Local interview and rejection statistics")
+    mode.add_argument("--outcome", choices=review_tools.OUTCOMES)
+    mode.add_argument("--tailor", metavar="URL", help="Draft a reordered CV locally without opening a form")
+    parser.add_argument("--listing", help="Exact submitted URL for --outcome")
+    parser.add_argument("--reason", choices=review_tools.REASONS, default="unknown")
+    parser.add_argument("--review-cv", action="store_true", help="Offer a tailored PDF for approval before --url")
     args = parser.parse_args()
+    if args.review_cv and not args.url:
+        parser.error("--review-cv requires --url")
+    if bool(args.listing) != bool(args.outcome):
+        parser.error("Use --listing and --outcome together")
     config_path = args.config.expanduser().resolve()
     cfg = AppConfig.model_validate_json(config_path.read_text(encoding="utf-8-sig"))
     if cfg.bot.apply_mode != "review" or cfg.bot.allow_live_direct_submit or not cfg.profile.use_existing_resume_only:
         parser.error("Use the review-only CareerPilot preset with approved local CVs.")
+    if args.report or args.outcome:
+        try:
+            print(json.dumps(review_tools.history(config_path, args.listing, args.outcome, args.reason), indent=2))
+        except ValueError as exc:
+            parser.error(str(exc))
+        return
     if args.setup_screening:
         try:
             setup_screening(config_path)
@@ -321,7 +354,7 @@ def main():
         return
     print("Checking the selected public employer job...")
     try:
-        job, scored = resolve_job(cfg, args.url or args.mark_submitted or args.cover_letter, require_match=bool(args.url))
+        job, scored = resolve_job(cfg, args.url or args.mark_submitted or args.cover_letter or args.tailor, require_match=bool(args.url))
     except Exception as exc:
         parser.exit(1, f"Preparation stopped: {exc}\n")
     if args.mark_submitted:
@@ -353,15 +386,43 @@ def main():
         except (ImportError, ValueError, OSError) as exc:
             parser.exit(1, f"Cover letter unavailable: {exc}. Install pypdf and reportlab if needed.\n")
         return
+    if args.tailor:
+        resume = choose_resume(job.title, cfg.profile.resume_paths)
+        if not resume:
+            parser.error("No approved CV for this role.")
+        try:
+            draft = review_tools.tailor(job, resume, config_path.parent / "cv-drafts")
+        except Exception as exc:
+            parser.error(f"CV unavailable: {exc}")
+        print("Existing order is already optimal for the matched terms." if draft == resume else f"Review draft: {draft}")
+        return
     if job.platform not in FIELDS:
         parser.error("Ashby jobs currently require manual application using the scan URL. Use --cover-letter for a local draft and --mark-submitted to record confirmation.")
     if tracker.status(config_path, job) == "submitted":
         print("Already marked submitted in your local tracker. Skipping to avoid a duplicate.")
         return
+    previous = review_tools.submitted(config_path).get(review_tools.identity(job.company, job.title))
+    if previous:
+        print("Possible repeat of a confirmed application:", previous)
+        print("New listing:", job.apply_url)
+        if input("Type DISTINCT only after checking this is a different vacancy: ").strip() != "DISTINCT":
+            return
     tracker.record(config_path, job, "new")
     resume = choose_resume(job.title, cfg.profile.resume_paths)
     if not resume:
         parser.error("No approved CV for this role.")
+    if args.review_cv:
+        try:
+            draft = review_tools.tailor(job, resume, config_path.parent / "cv-drafts")
+        except Exception as exc:
+            parser.error(f"CV unavailable: {exc}")
+        if draft != resume:
+            print(f"Review the PDF for {job.company} / {job.title}: {draft}")
+            if input("Type APPROVE to use this draft or Enter to cancel: ").strip() != "APPROVE":
+                return
+            resume = draft
+        else:
+            print("Keeping the approved CV. No change in skill order.")
     with resume.open("rb") as f:
         if f.read(5) != b"%PDF-":
             parser.error("The selected file is not a PDF.")
@@ -399,6 +460,7 @@ def main():
         values = {"first_name": first, "last_name": last, "full_name": first+" "+last,
                   "email": email, "phone": phone, "linkedin": profile.linkedin_url or "",
                   "portfolio": profile.portfolio_url or "", "website": profile.portfolio_url or "", "location": profile.location}
+        values.update(city=profile.city, postcode=profile.zip_code)
         for label, (selector, key) in FIELDS[job.platform].items():
             if route(page.url, job.platform) != route(job.apply_url, job.platform):
                 raise ValueError("The browser navigated away from the selected job.")
@@ -415,7 +477,7 @@ def main():
         if route(page.url, job.platform) != route(job.apply_url, job.platform):
             raise ValueError("The browser navigated away from the selected job.")
         try:
-            ok = attach_cv(page, resume)
+            ok = attach_document(page, resume, CV_SELECTOR, accept_existing=not args.review_cv)
         except Exception:
             ok = False
         print(f"CV: {'file selected (check upload status in browser)' if ok else 'attach or verify manually'}")
